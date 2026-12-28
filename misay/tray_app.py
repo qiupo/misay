@@ -1,0 +1,275 @@
+"""Lock-free Windows system tray UI for misay (pystray + Pillow).
+
+Design guarantees:
+- Zero subprocess calls inside any tray menu callback or checked= getter.
+- Zero synchronous icon.update_menu() inside pystray menu click handlers.
+- Left-click / default action opens the Misay Control Panel web app window.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Callable, Optional
+
+from PIL import Image, ImageDraw
+import pystray
+
+from misay.audio_bridge import VirtualMicBridge
+from misay.ble_remote import BleRemoteBridge, RemoteState
+from misay.config import MIC_MODES, VOICE_PRESETS, MisayConfig, save_config
+
+
+def _make_tray_icon(status: str) -> Image.Image:
+    palette = {
+        "connected": "#16a34a",
+        "recording": "#ef4444",
+        "always_on": "#06b6d4",
+        "error": "#f59e0b",
+        "paused": "#f59e0b",
+        "connecting": "#3b82f6",
+        "scanning": "#64748b",
+        "starting": "#64748b",
+    }
+    bg = palette.get(status, "#64748b")
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((4, 4, 60, 60), fill=bg)
+    draw.rounded_rectangle((24, 15, 40, 37), radius=8, fill="#ffffff")
+    draw.arc((18, 22, 46, 44), start=0, end=180, fill="#ffffff", width=4)
+    draw.line((32, 44, 32, 51), fill="#ffffff", width=4)
+    draw.line((24, 51, 40, 51), fill="#ffffff", width=4)
+    return img
+
+
+_STATUS_LABELS = {
+    "starting": "正在启动蓝牙桥接",
+    "scanning": "等待遥控器唤醒",
+    "connecting": "正在连接遥控器",
+    "connected": "已连接",
+    "recording": "正在语音输入",
+    "always_on": "麦克风常开收音中",
+    "paused": "已暂停（维护中）",
+    "error": "蓝牙适配器异常",
+}
+
+
+class MisayTrayApp:
+    def __init__(
+        self,
+        config: MisayConfig,
+        audio_bridge: Optional[VirtualMicBridge],
+        ble_bridge: BleRemoteBridge,
+        open_panel: Callable[[], None],
+        get_autostart: Callable[[], bool],
+        set_autostart: Callable[[bool], bool],
+        on_config_changed: Optional[Callable[[], None]] = None,
+        logger: Optional[logging.Logger] = None,
+    ) -> None:
+        self.config = config
+        self.audio_bridge = audio_bridge
+        self.ble_bridge = ble_bridge
+        self._open_panel = open_panel
+        self._get_autostart = get_autostart
+        self._set_autostart = set_autostart
+        self._on_config_changed = on_config_changed
+        self.logger = logger or logging.getLogger("misay.tray")
+
+        self._icons = {
+            s: _make_tray_icon(s)
+            for s in ("starting", "scanning", "connecting", "connected", "recording", "always_on", "paused", "error")
+        }
+        self._last_status = "starting"
+        self._last_battery: Optional[int] = None
+        self._menu_timer: Optional[threading.Timer] = None
+        self._menu_lock = threading.Lock()
+
+        self.icon = pystray.Icon(
+            "misay",
+            self._icons["starting"],
+            "Misay 小米遥控器语音桥",
+            menu=self._build_menu(),
+        )
+
+    def _status_text(self, _item=None) -> str:
+        st = self.ble_bridge.state
+        label = _STATUS_LABELS.get(st.status, st.status)
+        if st.battery_pct is not None and st.status in ("connected", "recording", "always_on"):
+            return f"状态：{label}（电量 {st.battery_pct}%）"
+        return f"状态：{label}"
+
+    def _schedule_menu_refresh(self, delay: float = 0.25) -> None:
+        """Debounced async menu refresh strictly outside pystray click handlers."""
+        with self._menu_lock:
+            if self._menu_timer is not None:
+                self._menu_timer.cancel()
+
+            def _do_refresh():
+                try:
+                    self.icon.update_menu()
+                except Exception:
+                    pass
+
+            self._menu_timer = threading.Timer(delay, _do_refresh)
+            self._menu_timer.daemon = True
+            self._menu_timer.start()
+
+    def _handle_open_panel(self, _icon, _item) -> None:
+        threading.Thread(target=self._open_panel, name="misay-open-panel", daemon=True).start()
+
+    def _select_mic_mode(self, mode_key: str):
+        def _handler(_icon, _item):
+            self.config.mic_mode = mode_key
+            self.ble_bridge.apply_mic_mode()
+
+            def _apply():
+                try:
+                    save_config(self.config)
+                    self.logger.info("Switched mic mode -> %s", mode_key)
+                    if self._on_config_changed:
+                        self._on_config_changed()
+                except Exception as exc:
+                    self.logger.warning("Failed saving mic mode: %r", exc)
+                self._schedule_menu_refresh(0.15)
+
+            threading.Thread(target=_apply, name="misay-mic-mode", daemon=True).start()
+
+        return _handler
+
+    def _select_preset(self, preset_key: str):
+        def _handler(_icon, _item):
+            # Update in-memory immediately; persist & notify asynchronously (zero menu deadlock).
+            self.config.voice_preset = preset_key
+
+            def _apply():
+                try:
+                    save_config(self.config)
+                    self.logger.info("Switched voice preset -> %s", preset_key)
+                    if self._on_config_changed:
+                        self._on_config_changed()
+                except Exception as exc:
+                    self.logger.warning("Failed saving preset: %r", exc)
+                self._schedule_menu_refresh(0.15)
+
+            threading.Thread(target=_apply, name="misay-preset", daemon=True).start()
+
+        return _handler
+
+    def _toggle_key_mapping(self, _icon, _item) -> None:
+        self.config.enable_key_mapping = not self.config.enable_key_mapping
+
+        def _apply():
+            try:
+                save_config(self.config)
+                self.logger.info("Toggled enable_key_mapping -> %s", self.config.enable_key_mapping)
+                if self._on_config_changed:
+                    self._on_config_changed()
+            except Exception as exc:
+                self.logger.warning("Failed saving key_mapping toggle: %r", exc)
+            self._schedule_menu_refresh(0.15)
+
+        threading.Thread(target=_apply, name="misay-keymap-toggle", daemon=True).start()
+
+    def _test_mic(self, _icon, _item) -> None:
+        def _run():
+            if self.audio_bridge is not None and self.audio_bridge.is_open:
+                self.audio_bridge.play_test_tone(duration_s=1.0, freq_hz=440.0)
+            else:
+                self._open_panel()
+
+        threading.Thread(target=_run, name="misay-test-tone", daemon=True).start()
+
+    def _reconnect(self, _icon, _item) -> None:
+        self.logger.info("Tray reconnect requested")
+        self.ble_bridge.request_reconnect()
+
+    def _toggle_autostart(self, _icon, _item) -> None:
+        target = not bool(self._get_autostart())
+
+        def _run():
+            try:
+                self._set_autostart(target)
+                if self._on_config_changed:
+                    self._on_config_changed()
+            except Exception as exc:
+                self.logger.warning("Autostart toggle failed: %r", exc)
+            self._schedule_menu_refresh(0.15)
+
+        threading.Thread(target=_run, name="misay-autostart", daemon=True).start()
+
+    def _quit(self, _icon, _item) -> None:
+        self.logger.info("Tray quit requested")
+        self.ble_bridge.request_stop()
+        self.icon.stop()
+
+    def _build_menu(self) -> pystray.Menu:
+        mode_items = [
+            pystray.MenuItem(
+                meta.get("label", key),
+                self._select_mic_mode(key),
+                checked=(lambda k: lambda _item: self.config.mic_mode == k)(key),
+                radio=True,
+            )
+            for key, meta in MIC_MODES.items()
+        ]
+        preset_items = [
+            pystray.MenuItem(
+                meta.get("short_label", meta["label"]),
+                self._select_preset(key),
+                checked=(lambda k: lambda _item: self.config.voice_preset == k)(key),
+                radio=True,
+            )
+            for key, meta in VOICE_PRESETS.items()
+        ]
+        return pystray.Menu(
+            pystray.MenuItem("打开 Misay 控制面板", self._handle_open_panel, default=True),
+            pystray.MenuItem(self._status_text, None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("麦克风模式", pystray.Menu(*mode_items)),
+            pystray.MenuItem("语音输入预设", pystray.Menu(*preset_items)),
+            pystray.MenuItem(
+                "启用遥控器其他按键映射",
+                self._toggle_key_mapping,
+                checked=lambda _item: self.config.enable_key_mapping,
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("测试虚拟麦克风 (1秒提示音)", self._test_mic),
+            pystray.MenuItem("重新连接遥控器", self._reconnect),
+            pystray.MenuItem(
+                "开机自动启动",
+                self._toggle_autostart,
+                checked=lambda _item: bool(self._get_autostart()),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("退出", self._quit),
+        )
+
+    def on_state_change(self, state: RemoteState) -> None:
+        if state.status == self._last_status and state.battery_pct == self._last_battery:
+            return
+        status_changed = state.status != self._last_status
+        self._last_status = state.status
+        self._last_battery = state.battery_pct
+
+        if status_changed:
+            self.icon.icon = self._icons.get(state.status, self._icons["scanning"])
+        bat = f" ({state.battery_pct}%)" if state.battery_pct is not None else ""
+        self.icon.title = f"Misay — {_STATUS_LABELS.get(state.status, state.status)}{bat}"
+        self._schedule_menu_refresh(0.3)
+
+    def run(self, ble_thread: threading.Thread, on_ready: Optional[Callable[[], None]] = None) -> None:
+        ble_thread.start()
+
+        def _setup(icon):
+            icon.visible = True
+            if on_ready is not None:
+                threading.Thread(target=on_ready, name="misay-on-ready", daemon=True).start()
+
+        try:
+            self.icon.run(setup=_setup)
+        finally:
+            with self._menu_lock:
+                if self._menu_timer is not None:
+                    self._menu_timer.cancel()
+            self.ble_bridge.request_stop()
+            ble_thread.join(timeout=5.0)

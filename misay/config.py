@@ -1,0 +1,207 @@
+"""Configuration, voice presets, and button mapping persistence for misay."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from misay.paths import (
+    get_bond_store_path,
+    get_config_path,
+    get_data_dir,
+    get_default_firmware_path,
+    get_log_path,
+)
+
+BASE_DIR = get_data_dir()
+CONFIG_PATH = get_config_path()
+BOND_STORE_PATH = get_bond_store_path()
+LOG_PATH = get_log_path()
+FIRMWARE_PATH = get_default_firmware_path()
+
+TARGET_ADDR_DEFAULT = ""
+USB_MONIKER_DEFAULT = ""
+DONGLE_INSTANCE_ID_DEFAULT = ""
+
+MIC_MODES: Dict[str, Dict[str, str]] = {
+    "hold": {
+        "label": "长按说话模式（省电）",
+        "short_label": "长按说话",
+        "desc": "按住语音键开始收音与输入，松手立即停止（默认最省电）",
+    },
+    "toggle": {
+        "label": "点按开关模式（免长按）",
+        "short_label": "点按开关",
+        "desc": "点一下语音键持续收音说话，再点一下结束（自动补发保活）",
+    },
+    "always_on": {
+        "label": "常开麦克风模式（一直可用）",
+        "short_label": "常开麦克风",
+        "desc": "连上遥控器后麦克风保持常开，随时直接对它说话无需按键（耗电略高）",
+    },
+}
+
+VOICE_PRESETS: Dict[str, Dict[str, Any]] = {
+    "win_h": {
+        "label": "Windows 语音输入 (Win+H)",
+        "short_label": "Windows 语音 (Win+H)",
+        "mode": "tap",
+        "keys": ["lwin", "h"],
+        "tap_stop": True,
+        "tail_ms": 350,
+    },
+    "wetype": {
+        "label": "微信输入法 (Ctrl+Win 按住)",
+        "short_label": "微信输入法 (Ctrl+Win)",
+        "mode": "hold",
+        "keys": ["lctrl", "lwin"],
+        "tap_stop": False,
+        "tail_ms": 250,
+    },
+    "doubao": {
+        "label": "豆包输入法 (Right Alt 按住)",
+        "short_label": "豆包输入法 (Right Alt)",
+        "mode": "hold",
+        "keys": ["ralt"],
+        "tap_stop": False,
+        "tail_ms": 250,
+    },
+    "typeless": {
+        "label": "Typeless (Right Alt 按住)",
+        "short_label": "Typeless (Right Alt)",
+        "mode": "hold",
+        "keys": ["ralt"],
+        "tap_stop": False,
+        "tail_ms": 250,
+    },
+    "audio_only": {
+        "label": "纯虚拟麦克风 (不触发快捷键)",
+        "short_label": "纯虚拟麦克风",
+        "mode": "audio_only",
+        "keys": [],
+        "tap_stop": False,
+        "tail_ms": 250,
+    },
+}
+
+DEFAULT_BUTTON_MAPPINGS: Dict[str, List[str]] = {
+    # Keyboard HID Usage Page 0x07 (Report ID 1)
+    "kbd:0x52": ["up"],          # 上
+    "kbd:0x51": ["down"],        # 下
+    "kbd:0x50": ["left"],        # 左
+    "kbd:0x4F": ["right"],       # 右
+    "kbd:0x28": ["enter"],       # 确认
+    "kbd:0xF1": ["esc"],         # 返回 (Xiaomi 2717:32B8)
+    "kbd:0x4A": ["play_pause"],  # 主页 (避免误触 Win+D，默认播放/暂停)
+    "kbd:0x65": ["apps"],        # 菜单 (右键菜单)
+    "kbd:0x80": ["vol_up"],      # 音量+
+    "kbd:0x81": ["vol_down"],    # 音量-
+    "kbd:0x66": [],              # 电源 (默认禁用防误触)
+    # Consumer Control Usage Page 0x0C (Report ID 241 / 0xF1)
+    "cc:0x0224": ["esc"],        # AC Back
+    "cc:0x0223": ["play_pause"], # AC Home
+    "cc:0x00E9": ["vol_up"],     # Volume Increment
+    "cc:0x00EA": ["vol_down"],   # Volume Decrement
+    "cc:0x00E2": ["vol_mute"],   # Mute
+    "cc:0x00CD": ["play_pause"], # Play/Pause
+}
+
+
+@dataclass
+class MisayConfig:
+    target_address: str = TARGET_ADDR_DEFAULT
+    usb_moniker: str = USB_MONIKER_DEFAULT
+    dongle_instance_id: str = DONGLE_INSTANCE_ID_DEFAULT
+    audio_device_substring: str = "CABLE Input"
+    audio_gain: float = 1.2
+    voice_preset: str = "win_h"
+    voice_tail_ms: Optional[int] = None
+    mic_mode: str = "hold"  # hold | toggle | always_on
+    toggle_max_seconds: float = 300.0
+    custom_voice: Optional[Dict[str, Any]] = None
+    enable_key_mapping: bool = True
+    max_voice_seconds: float = 60.0
+    log_raw_keys: bool = True
+    setup_completed: bool = False
+    firmware_path: str = field(default_factory=lambda: str(get_default_firmware_path()))
+    bond_store_path: str = field(default_factory=lambda: str(get_bond_store_path()))
+    button_mappings: Dict[str, List[str]] = field(
+        default_factory=lambda: {k: list(v) for k, v in DEFAULT_BUTTON_MAPPINGS.items()}
+    )
+
+    def get_active_voice_preset(self) -> Dict[str, Any]:
+        if self.voice_preset == "custom" and isinstance(self.custom_voice, dict):
+            preset = {
+                "label": self.custom_voice.get("label", "自定义快捷键"),
+                "short_label": self.custom_voice.get("short_label", "自定义快捷键"),
+                "mode": self.custom_voice.get("mode", "hold"),
+                "keys": [str(k) for k in self.custom_voice.get("keys", [])],
+                "tap_stop": bool(self.custom_voice.get("tap_stop", False)),
+                "tail_ms": int(self.custom_voice.get("tail_ms", 250)),
+            }
+        else:
+            preset = dict(VOICE_PRESETS.get(self.voice_preset) or VOICE_PRESETS["win_h"])
+        if self.voice_tail_ms is not None:
+            preset["tail_ms"] = max(0, min(2000, int(self.voice_tail_ms)))
+        return preset
+
+
+def load_config(path: Optional[Path] = None) -> MisayConfig:
+    target = path if path is not None else get_config_path()
+    cfg = MisayConfig()
+    if not target.exists():
+        save_config(cfg, target)
+        return cfg
+
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return cfg
+
+    for field_name in (
+        "target_address",
+        "usb_moniker",
+        "dongle_instance_id",
+        "audio_device_substring",
+        "audio_gain",
+        "voice_preset",
+        "voice_tail_ms",
+        "mic_mode",
+        "toggle_max_seconds",
+        "custom_voice",
+        "enable_key_mapping",
+        "max_voice_seconds",
+        "log_raw_keys",
+        "setup_completed",
+        "firmware_path",
+        "bond_store_path",
+    ):
+        if field_name in raw:
+            setattr(cfg, field_name, raw[field_name])
+
+    if cfg.mic_mode not in MIC_MODES:
+        cfg.mic_mode = "hold"
+
+    # Ensure firmware_path stays valid if an old path was moved during packaging/upgrade.
+    if not cfg.firmware_path or not Path(cfg.firmware_path).exists():
+        cfg.firmware_path = str(get_default_firmware_path())
+
+    merged_map = {k: list(v) for k, v in DEFAULT_BUTTON_MAPPINGS.items()}
+    user_map = raw.get("button_mappings")
+    if isinstance(user_map, dict):
+        for k, v in user_map.items():
+            if isinstance(v, list):
+                merged_map[str(k)] = [str(item) for item in v]
+    cfg.button_mappings = merged_map
+    return cfg
+
+
+def save_config(cfg: MisayConfig, path: Optional[Path] = None) -> None:
+    target = path if path is not None else get_config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".tmp")
+    payload = json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
+    tmp_path.write_text(payload + "\n", encoding="utf-8")
+    os.replace(tmp_path, target)

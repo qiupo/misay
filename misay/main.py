@@ -1,0 +1,479 @@
+"""Entry point, single-instance mutex, loopback test, and Task Scheduler manager."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ctypes
+import logging
+import sys
+import tempfile
+import threading
+import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Optional
+from xml.sax.saxutils import escape as xml_escape
+
+import numpy as np
+
+from misay import __version__, ensure_libusb_dll
+from misay.config import load_config
+from misay.paths import (
+    get_config_path,
+    get_data_dir,
+    get_log_path,
+    is_frozen,
+    migrate_legacy_data_dir,
+)
+from misay.proc_utils import check_output_hidden, run_hidden
+
+MUTEX_NAME = r"Global\MisayRemoteBridgeMutex"
+TASK_NAME = "MisayRemoteBridge"
+ERROR_ALREADY_EXISTS = 183
+
+
+def setup_logging(console: bool = False) -> logging.Logger:
+    data_dir = get_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("misay")
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    fh = RotatingFileHandler(
+        get_log_path(), maxBytes=2 * 1024 * 1024, backupCount=2, encoding="utf-8"
+    )
+    fh.setFormatter(fmt)
+    logger.addHandler(fh)
+
+    if console and sys.stderr is not None:
+        sh = logging.StreamHandler(sys.stderr)
+        sh.setFormatter(fmt)
+        logger.addHandler(sh)
+    return logger
+
+
+def acquire_single_instance_mutex() -> Optional[int]:
+    if sys.platform != "win32":
+        return 1
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    handle = k32.CreateMutexW(None, False, MUTEX_NAME)
+    if not handle:
+        return None
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle(handle)
+        return None
+    return int(handle)
+
+
+def release_mutex(handle: Optional[int]) -> None:
+    if sys.platform == "win32" and handle:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def autostart_status() -> bool:
+    if sys.platform != "win32":
+        return False
+    res = run_hidden(
+        ["schtasks.exe", "/query", "/tn", TASK_NAME],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return res.returncode == 0
+
+
+def _current_win_user() -> str:
+    try:
+        out = check_output_hidden(["whoami"], text=True, encoding="utf-8", errors="replace").strip()
+        if "\\" in out:
+            return out
+    except Exception:
+        pass
+    try:
+        out = check_output_hidden(["cmd", "/c", "echo %USERNAME%"], text=True).strip()
+        if out and "%" not in out:
+            return out
+    except Exception:
+        pass
+    return "Administrator"
+
+
+def _autostart_command_and_args() -> tuple[str, str, str]:
+    if is_frozen():
+        exe = Path(sys.executable).resolve()
+        return str(exe), "--minimized", str(exe.parent)
+    pythonw = Path(r"C:\misay\.venv\Scripts\pythonw.exe")
+    if not pythonw.exists():
+        pythonw = Path(sys.executable)
+    return str(pythonw), "-m misay --minimized", r"C:\misay"
+
+
+def install_autostart() -> None:
+    cmd_path, cmd_args, work_dir = _autostart_command_and_args()
+    user_id = _current_win_user()
+    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Misay Xiaomi 4S Bluetooth Remote SayAll-style voice bridge</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{xml_escape(user_id)}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{xml_escape(user_id)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{xml_escape(cmd_path)}</Command>
+      <Arguments>{xml_escape(cmd_args)}</Arguments>
+      <WorkingDirectory>{xml_escape(work_dir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".xml", encoding="utf-16", delete=False) as tf:
+        tf.write(xml)
+        xml_path = tf.name
+    try:
+        res = run_hidden(
+            ["schtasks.exe", "/create", "/tn", TASK_NAME, "/xml", xml_path, "/f"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"schtasks /create failed ({res.returncode}): {res.stdout} {res.stderr}")
+    finally:
+        Path(xml_path).unlink(missing_ok=True)
+
+
+def remove_autostart() -> None:
+    res = run_hidden(
+        ["schtasks.exe", "/delete", "/tn", TASK_NAME, "/f"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"schtasks /delete failed ({res.returncode}): {res.stdout} {res.stderr}")
+
+
+def run_loopback_test(cfg, logger: logging.Logger) -> int:
+    import sounddevice as sd
+    from misay.audio_bridge import VirtualMicBridge
+
+    apis = sd.query_hostapis()
+    devices = sd.query_devices()
+    pref = ("Windows WASAPI", "Windows DirectSound", "MME")
+    in_candidates = []
+    for idx, dev in enumerate(devices):
+        if dev["max_input_channels"] > 0 and "cable output" in dev["name"].lower():
+            api = apis[dev["hostapi"]]["name"]
+            rank = pref.index(api) if api in pref else len(pref)
+            in_candidates.append((rank, idx, dev, api))
+    if not in_candidates:
+        logger.error("No CABLE Output input device found!")
+        print("LOOPBACK_FAIL: CABLE Output not found")
+        return 2
+    in_candidates.sort(key=lambda x: (x[0], x[1]))
+
+    bridge = VirtualMicBridge(device_substring=cfg.audio_device_substring, gain=1.0, logger=logger)
+    try:
+        dur = 1.5
+        rec_holder = {}
+        err_holder = {}
+        chosen = {}
+
+        def recorder():
+            last_exc = None
+            for _, idx, dev, api in in_candidates:
+                sr = int(round(float(dev["default_samplerate"]))) or 48000
+                ch = min(2, max(1, int(dev["max_input_channels"])))
+                for try_ch in (ch, 1) if ch == 2 else (1,):
+                    try:
+                        rec = sd.rec(
+                            int(sr * dur),
+                            samplerate=sr,
+                            channels=try_ch,
+                            dtype="int16",
+                            device=idx,
+                        )
+                        sd.wait()
+                        rec_holder["pcm"] = rec[:, 0]
+                        chosen["info"] = (idx, dev["name"], api, sr, try_ch)
+                        return
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.warning(
+                            "Loopback record failed [%d] %s (%s) ch=%d: %r", idx, dev["name"], api, try_ch, exc
+                        )
+            err_holder["err"] = last_exc
+
+        t = threading.Thread(target=recorder, daemon=True)
+        t.start()
+        time.sleep(0.35)
+        bridge.play_test_tone(duration_s=1.0, freq_hz=440.0, amplitude=0.35)
+        t.join(timeout=6.0)
+    finally:
+        bridge.close()
+
+    if "err" in err_holder:
+        print(f"LOOPBACK_FAIL: record error: {err_holder['err']!r}")
+        return 3
+    pcm = rec_holder.get("pcm")
+    if pcm is None or pcm.size == 0:
+        print("LOOPBACK_FAIL: empty recording")
+        return 4
+    in_idx, in_name, in_api, in_sr, in_ch = chosen["info"]
+
+    arr = pcm.astype(np.float64)
+    peak = int(np.max(np.abs(arr)))
+    rms = float(np.sqrt(np.mean(arr**2)))
+    spec = np.abs(np.fft.rfft(arr * np.hanning(len(arr))))
+    freqs = np.fft.rfftfreq(len(arr), d=1.0 / float(in_sr))
+    dom_freq = float(freqs[int(np.argmax(spec))])
+
+    print(
+        f"LOOPBACK_RESULT: output={bridge.device_name} input=[{in_idx}] {in_name} [{in_api}] "
+        f"sr={in_sr}Hz ch={in_ch} peak={peak}/32767 rms={rms:.1f} dom_freq={dom_freq:.2f}Hz"
+    )
+    ok = (435.0 <= dom_freq <= 445.0) and (peak > 3000) and (rms > 1000.0)
+    print("LOOPBACK_PASS" if ok else "LOOPBACK_FAIL: threshold not met")
+    return 0 if ok else 5
+
+
+def main(argv=None) -> int:
+    if sys.stdout is not None:
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    ensure_libusb_dll()
+
+    parser = argparse.ArgumentParser(description=f"Misay Xiaomi 4S Bluetooth Remote Bridge v{__version__}")
+    parser.add_argument("--tray", action="store_true", help="Run Windows system tray + control panel")
+    parser.add_argument("--minimized", action="store_true", help="Start in tray without opening window")
+    parser.add_argument("--headless", action="store_true", help="Run headless console daemon")
+    parser.add_argument(
+        "--inspect-keys", nargs="?", const=30.0, type=float, help="Log raw remote keys without injecting"
+    )
+    parser.add_argument("--test-loopback", action="store_true", help="Verify CABLE Input -> CABLE Output loopback")
+    parser.add_argument("--install-autostart", action="store_true", help="Create Scheduled Task MisayRemoteBridge")
+    parser.add_argument("--remove-autostart", action="store_true", help="Delete Scheduled Task MisayRemoteBridge")
+    parser.add_argument("--autostart-status", action="store_true", help="Print autostart Scheduled Task status")
+    args = parser.parse_args(argv)
+
+    if args.autostart_status:
+        print("ENABLED" if autostart_status() else "DISABLED")
+        return 0
+    if args.install_autostart:
+        install_autostart()
+        print("AUTOSTART_INSTALLED")
+        return 0
+    if args.remove_autostart:
+        remove_autostart()
+        print("AUTOSTART_REMOVED")
+        return 0
+
+    console_mode = args.headless or args.test_loopback or (args.inspect_keys is not None)
+    migrated = migrate_legacy_data_dir()
+    logger = setup_logging(console=console_mode)
+    if migrated:
+        logger.info("Migrated legacy data files to %s: %s", get_data_dir(), migrated)
+    cfg = load_config(get_config_path())
+
+    if args.test_loopback:
+        return run_loopback_test(cfg, logger)
+
+    mutex = acquire_single_instance_mutex()
+    if mutex is None:
+        logger.info("Another instance of misay is already running.")
+        if not args.minimized and not console_mode:
+            from misay.web_server import open_app_window, ping_existing_instance
+
+            existing_url = ping_existing_instance()
+            if existing_url:
+                open_app_window(existing_url, logger=logger)
+        return 0
+
+    logger.info(
+        "Starting misay v%s (frozen=%s, preset=%s, key_map=%s, minimized=%s)",
+        __version__,
+        is_frozen(),
+        cfg.voice_preset,
+        cfg.enable_key_mapping,
+        args.minimized,
+    )
+
+    from misay.audio_bridge import VirtualMicBridge
+    from misay.ble_remote import BleRemoteBridge
+    from misay.input_injector import InputInjector
+
+    injector = InputInjector(logger=logger)
+    audio_bridge: Optional[VirtualMicBridge] = None
+    web_server = None
+    try:
+        if args.inspect_keys is None:
+            try:
+                audio_bridge = VirtualMicBridge(
+                    device_substring=cfg.audio_device_substring,
+                    gain=cfg.audio_gain,
+                    logger=logger,
+                )
+            except Exception as exc:
+                logger.warning("VirtualMicBridge unavailable at startup (install via Setup Wizard): %r", exc)
+
+        if args.inspect_keys is not None:
+            ble = BleRemoteBridge(
+                config=cfg,
+                audio_bridge=None,
+                input_injector=injector,
+                inspect_keys=True,
+                logger=logger,
+            )
+            asyncio.run(ble.run_forever(max_runtime_sec=float(args.inspect_keys)))
+            return 0
+
+        if args.headless:
+            ble = BleRemoteBridge(
+                config=cfg,
+                audio_bridge=audio_bridge,
+                input_injector=injector,
+                logger=logger,
+            )
+            asyncio.run(ble.run_forever())
+            return 0
+
+        # Tray + Local Web Control Panel mode
+        from misay.tray_app import MisayTrayApp
+        from misay.web_server import ControlPanelServer, open_app_window
+
+        # Cache autostart state ONCE at startup (never spawn schtasks inside tray callbacks!).
+        autostart_cache = {"enabled": autostart_status()}
+
+        def get_autostart_cached() -> bool:
+            return autostart_cache["enabled"]
+
+        def set_autostart_live(enabled: bool) -> bool:
+            if enabled:
+                install_autostart()
+            else:
+                remove_autostart()
+            autostart_cache["enabled"] = enabled
+            return enabled
+
+        tray_holder = {}
+        web_holder = {}
+
+        def _on_state(st):
+            app = tray_holder.get("app")
+            if app is not None:
+                app.on_state_change(st)
+            ws = web_holder.get("server")
+            if ws is not None:
+                ws.broadcast_state()
+
+        def _on_raw_key(token: str, pressed: bool, raw_hex: str):
+            ws = web_holder.get("server")
+            if ws is not None:
+                ws.broadcast_raw_key(token, pressed, raw_hex)
+
+        ble = BleRemoteBridge(
+            config=cfg,
+            audio_bridge=audio_bridge,
+            input_injector=injector,
+            on_state_change=_on_state,
+            on_raw_key=_on_raw_key,
+            logger=logger,
+        )
+
+        def _sync_ui_from_cfg():
+            app = tray_holder.get("app")
+            if app is not None:
+                app._schedule_menu_refresh(0.2)
+            ws = web_holder.get("server")
+            if ws is not None:
+                ws.broadcast_state()
+
+        web_server = ControlPanelServer(
+            config=cfg,
+            audio_bridge=audio_bridge,
+            ble_bridge=ble,
+            input_injector=injector,
+            get_autostart=get_autostart_cached,
+            set_autostart=set_autostart_live,
+            on_config_changed=_sync_ui_from_cfg,
+            logger=logger,
+        )
+        web_server.start()
+        web_holder["server"] = web_server
+
+        app = MisayTrayApp(
+            config=cfg,
+            audio_bridge=audio_bridge,
+            ble_bridge=ble,
+            open_panel=lambda: open_app_window(web_server.url, logger=logger),
+            get_autostart=get_autostart_cached,
+            set_autostart=set_autostart_live,
+            on_config_changed=_sync_ui_from_cfg,
+            logger=logger,
+        )
+        tray_holder["app"] = app
+
+        def _ble_worker():
+            try:
+                asyncio.run(ble.run_forever())
+            except Exception as exc:
+                logger.exception("BLE worker crashed: %r", exc)
+
+        worker = threading.Thread(target=_ble_worker, name="misay-ble", daemon=True)
+        on_ready = (lambda: open_app_window(web_server.url, logger=logger)) if not args.minimized else None
+        app.run(worker, on_ready=on_ready)
+        return 0
+    finally:
+        if web_server is not None:
+            web_server.stop()
+        injector.release_all_held()
+        if audio_bridge is not None:
+            audio_bridge.close()
+        release_mutex(mutex)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,313 @@
+"""Offline unit tests for misay v0.2.0 firmware parser, mSBC decoder/resampler, HID/SendInput, config, and web API."""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from misay.audio_bridge import H2_SEQ, MSBC_SR, MSBC_SYNCWORD, MsbcDecoder, resample_int16
+from misay.config import DEFAULT_BUTTON_MAPPINGS, MIC_MODES, VOICE_PRESETS, MisayConfig, load_config, save_config
+from misay.input_injector import InputInjector, decode_consumer_report
+from misay.paths import get_config_path, resource_path
+from misay.proc_utils import NO_WINDOW
+from misay.rtk_v2_firmware import (
+    RTL_EXTENSION_SIG,
+    build_download_fragments,
+    parse_rtbtcore_v2,
+)
+from misay.web_server import ControlPanelServer
+
+
+class TestRtkV2Firmware(unittest.TestCase):
+    def test_synthetic_v2_priority_and_eco_filter(self):
+        sub0 = struct.pack("<BBBBI", 2, 1, 0, 0, 4) + b"SKIP"
+        sub1 = struct.pack("<BBBBI", 1, 20, 0, 0, 4) + b"LAST"
+        sub2 = struct.pack("<BBBBI", 1, 5, 0, 0, 5) + b"FIRST"
+        sec0_body = struct.pack("<HH", 3, 0) + sub0 + sub1 + sub2
+        sec0 = struct.pack("<II", 1, len(sec0_body)) + sec0_body
+        hdr = struct.pack("<8s8sI", b"RTBTCore", b"\x00" * 8, 1)
+        tail = b"\x24\x01\x00" + RTL_EXTENSION_SIG
+        blob = hdr + sec0 + tail
+
+        out = parse_rtbtcore_v2(blob, rom_version=0, key_id=0)
+        self.assertEqual(out, b"FIRSTLAST")
+
+    def test_fragment_numbering_matches_linux_btrtl(self):
+        payload = bytes(range(256)) * 252
+        frags = build_download_fragments(payload, frag_len=252)
+        self.assertEqual(len(frags), 257)
+        self.assertEqual(frags[0][0], 0x00)
+        self.assertEqual(frags[127][0], 0x7F)
+        self.assertEqual(frags[128][0], 0x01)
+        self.assertEqual(frags[-1][0] & 0x80, 0x80)
+        self.assertEqual(len(frags[-1][1]), 0)
+
+    def test_real_rtl8851b_driverstore_blob_if_present(self):
+        fw_path = Path(r"C:\misay\firmware\rtl8851b_bt_fw_rom_patch.dat")
+        if not fw_path.exists():
+            self.skipTest(f"Firmware blob not present on this host: {fw_path}")
+        raw = fw_path.read_bytes()
+        payload = parse_rtbtcore_v2(raw, rom_version=0, key_id=0)
+        self.assertEqual(len(payload), 64441)
+        frags = build_download_fragments(payload)
+        self.assertEqual(len(frags), 256)
+        self.assertEqual(frags[127][0], 0x7F)
+        self.assertEqual(frags[128][0], 0x01)
+        self.assertEqual(frags[-1][0], 0x81)
+        self.assertEqual(len(frags[-1][1]), 181)
+        self.assertEqual(b"".join(chunk for _, chunk in frags), payload)
+
+
+class TestAudioBridge(unittest.TestCase):
+    def test_decode_and_resample_real_capture(self):
+        candidates = [
+            Path(r"C:\misay\direct_capture.jsonl"),
+            Path(__file__).resolve().parent.parent / "scratch" / "direct_capture.jsonl",
+        ]
+        capture = next((p for p in candidates if p.exists()), None)
+        if capture is None:
+            self.skipTest("direct_capture.jsonl not found")
+
+        dec = MsbcDecoder()
+        import av
+
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=48000)
+        decoded_16k = []
+        resampled_48k = []
+        feed_count = 0
+
+        for line in capture.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            raw = bytes.fromhex(row["hex"])
+            if len(raw) >= 59 and raw[0] == 0x01 and raw[1] in H2_SEQ and raw[2] == MSBC_SYNCWORD:
+                feed_count += 1
+                pcm = dec.decode_packet(raw[:60])
+                if pcm is not None and pcm.size > 0:
+                    decoded_16k.append(pcm)
+                    r = resample_int16(pcm, src_sr=MSBC_SR, dst_sr=48000, gain=1.2, resampler=resampler)
+                    resampled_48k.append(r)
+
+        tail = dec.flush()
+        if tail is not None and tail.size > 0:
+            decoded_16k.append(tail)
+            resampled_48k.append(resample_int16(tail, src_sr=MSBC_SR, dst_sr=48000, gain=1.2, resampler=resampler))
+
+        self.assertEqual(feed_count, 1306)
+        all_16 = np.concatenate(decoded_16k)
+        all_48 = np.concatenate(resampled_48k)
+        self.assertEqual(all_16.size, 1306 * 120)
+        self.assertAlmostEqual(all_48.size / all_16.size, 3.0, delta=0.05)
+        rms_48 = float(np.sqrt(np.mean(all_48.astype(np.float64) ** 2)))
+        self.assertGreater(rms_48, 1000.0)
+
+
+class TestInputInjector(unittest.TestCase):
+    def test_consumer_control_bitmask_matches_report_map(self):
+        def mask_to_bytes(mask: int) -> bytes:
+            return bytes((mask & 0xFF, (mask >> 8) & 0xFF, (mask >> 16) & 0xFF))
+
+        self.assertEqual(decode_consumer_report(mask_to_bytes(1 << 7)), {0x00E9})
+        self.assertEqual(decode_consumer_report(mask_to_bytes(1 << 8)), {0x00EA})
+        self.assertEqual(decode_consumer_report(mask_to_bytes(1 << 18)), {0x0223})
+        self.assertEqual(decode_consumer_report(mask_to_bytes(1 << 19)), {0x0224})
+        self.assertEqual(decode_consumer_report(mask_to_bytes((1 << 7) | (1 << 19))), {0x00E9, 0x0224})
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only INPUT & VK/scan check")
+    def test_win64_input_struct_and_ime_friendly_vk(self):
+        import ctypes
+        from misay.input_injector import KEYEVENTF_EXTENDEDKEY, KEYEVENTF_SCANCODE, _INPUT, _build_key_input
+
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            self.assertEqual(ctypes.sizeof(_INPUT), 40)
+
+        inp_lwin = _build_key_input(0x5B, False)
+        self.assertEqual(inp_lwin.u.ki.wVk, 0x5B)
+        self.assertEqual(inp_lwin.u.ki.wScan, 0x5B)
+        self.assertTrue(inp_lwin.u.ki.dwFlags & KEYEVENTF_EXTENDEDKEY)
+        self.assertFalse(inp_lwin.u.ki.dwFlags & KEYEVENTF_SCANCODE)
+
+        inp_ralt = _build_key_input(0xA5, False)
+        self.assertEqual(inp_ralt.u.ki.wVk, 0xA5)
+        self.assertEqual(inp_ralt.u.ki.wScan, 0x38)
+        self.assertTrue(inp_ralt.u.ki.dwFlags & KEYEVENTF_EXTENDEDKEY)
+        self.assertFalse(inp_ralt.u.ki.dwFlags & KEYEVENTF_SCANCODE)
+
+        self.assertNotEqual(NO_WINDOW, 0)
+
+
+class TestConfigAndPaths(unittest.TestCase):
+    def test_roundtrip_and_presets(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.json"
+            cfg = load_config(p)
+            self.assertTrue(p.exists())
+            self.assertEqual(cfg.voice_preset, "win_h")
+            self.assertIn("wetype", VOICE_PRESETS)
+            cfg.voice_preset = "doubao"
+            cfg.voice_tail_ms = 400
+            cfg.mic_mode = "always_on"
+            cfg.button_mappings["kbd:0xF1"] = ["lctrl", "w"]
+            save_config(cfg, p)
+
+            loaded = load_config(p)
+            self.assertEqual(loaded.voice_preset, "doubao")
+            self.assertEqual(loaded.mic_mode, "always_on")
+            self.assertIn("toggle", MIC_MODES)
+            self.assertEqual(loaded.get_active_voice_preset()["keys"], ["ralt"])
+            self.assertEqual(loaded.get_active_voice_preset()["tail_ms"], 400)
+            self.assertEqual(loaded.button_mappings["kbd:0xF1"], ["lctrl", "w"])
+            self.assertEqual(loaded.button_mappings["kbd:0x52"], DEFAULT_BUTTON_MAPPINGS["kbd:0x52"])
+
+    def test_paths_resolve(self):
+        self.assertTrue(str(get_config_path()).endswith("config.json"))
+        self.assertTrue((resource_path("misay", "web_ui", "index.html")).exists())
+
+    def test_fresh_config_has_no_hardcoded_user_device(self):
+        cfg = MisayConfig()
+        self.assertEqual(cfg.target_address, "")
+        self.assertEqual(cfg.usb_moniker, "")
+        self.assertEqual(cfg.dongle_instance_id, "")
+
+    def test_harvest_driverstore_rtk_aliases(self):
+        from misay.rtk_v2_firmware import harvest_driverstore_rtk_firmwares
+
+        with tempfile.TemporaryDirectory() as td:
+            src_dir = Path(td) / "driverstore"
+            cache_dir = Path(td) / "cache"
+            src_dir.mkdir()
+            (src_dir / "rtl8761b_mp_chip_bt40_fw_asic_rom_patch_new.dat").write_bytes(b"FW8761B")
+            (src_dir / "rtl8761b_config.dat").write_bytes(b"CFG8761B")
+            (src_dir / "rtl8851b_bt_fw_rom_patch.dat").write_bytes(b"FW8851B")
+
+            copied = harvest_driverstore_rtk_firmwares(cache_dir, [str(src_dir / "*")])
+            self.assertIn("rtl8761bu_fw.bin", copied)
+            self.assertIn("rtl8761bu_config.bin", copied)
+            self.assertIn("rtl8851b_bt_fw_rom_patch.dat", copied)
+            self.assertEqual((cache_dir / "rtl8761bu_fw.bin").read_bytes(), b"FW8761B")
+            self.assertEqual((cache_dir / "rtl8761bu_config.bin").read_bytes(), b"CFG8761B")
+
+
+class TestWebServerAPI(unittest.TestCase):
+    def test_auth_and_preset_and_mappings(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            bond_path = Path(td) / "bonds.json"
+            cfg = MisayConfig(bond_store_path=str(bond_path))
+            applied = {"count": 0}
+            fake_ble = SimpleNamespace(
+                state=SimpleNamespace(
+                    status="connected",
+                    battery_pct=95,
+                    last_error="",
+                    frames_total=42,
+                    drops_total=0,
+                    device_name="小米蓝牙语音遥控器",
+                ),
+                request_reconnect=lambda: None,
+                clear_bond_and_reconnect=lambda: None,
+                apply_mic_mode=lambda: applied.__setitem__("count", applied["count"] + 1),
+            )
+            injector = InputInjector()
+            srv = ControlPanelServer(
+                config=cfg,
+                audio_bridge=None,
+                ble_bridge=fake_ble,
+                input_injector=injector,
+                get_autostart=lambda: False,
+                set_autostart=lambda v: v,
+            )
+            # Avoid touching real user config during test
+            import misay.web_server as ws_mod
+            orig_save = ws_mod.save_config
+            ws_mod.save_config = lambda c: save_config(c, cfg_path)
+            srv.start()
+            try:
+                base = f"http://127.0.0.1:{srv.port}"
+                # Unauthorized request must return 401
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{base}/api/ping", timeout=3)
+                self.assertEqual(ctx.exception.code, 401)
+
+                def call(path, method="GET", payload=None):
+                    headers = {"X-Misay-Token": srv.token}
+                    data = None
+                    if payload is not None:
+                        data = json.dumps(payload).encode("utf-8")
+                        headers["Content-Type"] = "application/json"
+                    req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                ping = call("/api/ping")
+                self.assertTrue(ping["ok"])
+
+                preset_res = call("/api/preset", "POST", {"preset": "wetype"})
+                self.assertTrue(preset_res["ok"])
+                self.assertEqual(cfg.voice_preset, "wetype")
+
+                map_res = call("/api/mappings", "POST", {"token": "kbd:0xF1", "keys": ["lctrl", "w"]})
+                self.assertEqual(map_res["button_mappings"]["kbd:0xF1"], ["lctrl", "w"])
+
+                rec_res = call("/api/recording-keys", "POST", {"paused": True})
+                self.assertTrue(rec_res["paused"])
+                self.assertTrue(injector.paused)
+
+                mode_res = call("/api/config", "POST", {"mic_mode": "always_on"})
+                self.assertTrue(mode_res["ok"])
+                self.assertEqual(cfg.mic_mode, "always_on")
+                self.assertEqual(applied["count"], 1)
+
+                mode_res2 = call("/api/config", "POST", {"mic_mode": "toggle"})
+                self.assertTrue(mode_res2["ok"])
+                self.assertEqual(cfg.mic_mode, "toggle")
+                self.assertEqual(applied["count"], 2)
+            finally:
+                srv.stop()
+                ws_mod.save_config = orig_save
+
+
+class TestToggleKeyMachine(unittest.TestCase):
+    def test_first_tap_starts_and_second_tap_report5_00_stops_immediately(self):
+        from misay.ble_remote import ToggleKeyMachine
+
+        m = ToggleKeyMachine(release_dedup_s=0.25, post_stop_cooldown_s=0.30)
+        # Press #1: rid=5:01, kbd 0x3E +1ms, release rid=5:00 +100ms, kbd 0x00 +101ms
+        self.assertEqual(m.on_event("down", 1.000), "start")
+        self.assertIsNone(m.on_event("down", 1.001))
+        self.assertEqual(m.on_event("up", 1.100), "resume_mic")
+        self.assertIsNone(m.on_event("up", 1.101))  # deduped
+        self.assertEqual(m.phase, "streaming")
+
+        # Tap #2 quirk: Xiaomi 4S emits ONLY rid=5:00 while Report 4 is streaming
+        self.assertEqual(m.on_event("up", 2.600), "stop")
+        self.assertIsNone(m.on_event("up", 2.650))  # ignored during stopping
+        m.mark_stopped(2.850)
+
+        # Bounce right after stop is ignored; next tap after cooldown starts cleanly
+        self.assertIsNone(m.on_event("down", 3.000))
+        self.assertEqual(m.on_event("down", 3.250), "start")
+
+    def test_second_tap_normal_01_00_stops_on_first_event(self):
+        from misay.ble_remote import ToggleKeyMachine
+
+        m = ToggleKeyMachine()
+        self.assertEqual(m.on_event("down", 10.0), "start")
+        self.assertEqual(m.on_event("up", 10.1), "resume_mic")
+        # Tap #2 sends 01 then 00
+        self.assertEqual(m.on_event("down", 12.0), "stop")
+        self.assertIsNone(m.on_event("up", 12.1))
+        m.mark_stopped(12.35)
+        self.assertEqual(m.phase, "idle")
+
+
+if __name__ == "__main__":
+    unittest.main()
