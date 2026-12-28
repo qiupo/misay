@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from ctypes import POINTER, Structure, Union, c_int32, c_uint16, c_uint32, c_uint64, c_void_p, sizeof
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 # Exact 24-bit Consumer Control bit -> Usage mapping from Xiaomi 2717:32B8 0x2A4B Report Map (rid=0xF1).
 CONSUMER_BIT_TO_USAGE: List[int] = [
@@ -131,6 +131,23 @@ EXTENDED_VKS: Set[int] = {
 
 MEDIA_VKS: Set[int] = {0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3}
 
+STICKY_NAV_KEYS: Set[str] = {"up", "down", "left", "right", "tab"}
+STICKY_CONFIRM_KEYS: Set[str] = {"enter"}
+STICKY_CANCEL_KEYS: Set[str] = {"esc"}
+
+
+def parse_sticky_action(keys: List[str]) -> Optional[Tuple[List[str], str]]:
+    """Parse ['sticky:lalt+tab'] -> (['lalt'], 'tab'), or return None."""
+    if len(keys) != 1:
+        return None
+    raw = str(keys[0]).strip().lower()
+    if not raw.startswith("sticky:"):
+        return None
+    parts = [p.strip() for p in raw[len("sticky:"):].split("+") if p.strip()]
+    if len(parts) < 2 or any(p not in VK_MAP for p in parts):
+        return None
+    return parts[:-1], parts[-1]
+
 INPUT_KEYBOARD = 1
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
@@ -220,12 +237,48 @@ def _build_key_input(vk: int, is_up: bool):
 class InputInjector:
     """Thread-safe SendInput dispatcher that guarantees held modifiers are always released."""
 
-    def __init__(self, logger: Optional[logging.Logger] = None) -> None:
+    def __init__(self, logger: Optional[logging.Logger] = None, sticky_timeout_s: float = 1.4) -> None:
         self.logger = logger or logging.getLogger("misay.input")
         self._lock = threading.Lock()
         self._held_voice_keys: List[str] = []
         self._held_button_keys: Dict[str, List[str]] = {}
+        self._sticky_timeout_s: float = float(sticky_timeout_s)
+        self._sticky_modifiers: List[str] = []
+        self._sticky_timer: Optional[threading.Timer] = None
+        self._sticky_gen: int = 0
         self.paused: bool = False
+
+    def _arm_sticky_timer_locked(self) -> None:
+        if self._sticky_timer is not None:
+            self._sticky_timer.cancel()
+        self._sticky_gen += 1
+        gen = self._sticky_gen
+        t = threading.Timer(self._sticky_timeout_s, self._on_sticky_timeout, args=(gen,))
+        t.daemon = True
+        self._sticky_timer = t
+        t.start()
+
+    def _release_sticky_locked(self, reason: str) -> None:
+        if self._sticky_timer is not None:
+            self._sticky_timer.cancel()
+            self._sticky_timer = None
+        self._sticky_gen += 1
+        if self._sticky_modifiers:
+            self.logger.info("Sticky combo released (%s): %s", reason, self._sticky_modifiers)
+            for k in reversed(self._sticky_modifiers):
+                self._send_key(k, True)
+            self._sticky_modifiers.clear()
+
+    def _on_sticky_timeout(self, gen: int) -> None:
+        with self._lock:
+            if gen == self._sticky_gen and self._sticky_modifiers:
+                self._release_sticky_locked("timeout")
+
+    def _tap_single_locked(self, key_name: str, hold_ms: int = 20) -> None:
+        if self._send_key(key_name, False):
+            if hold_ms > 0:
+                time.sleep(hold_ms / 1000.0)
+            self._send_key(key_name, True)
 
     def _send_key(self, key_name: str, is_up: bool) -> bool:
         vk = VK_MAP.get(key_name.lower())
@@ -260,6 +313,9 @@ class InputInjector:
     def on_voice_start(self, preset: Dict) -> None:
         if self.paused:
             return
+        with self._lock:
+            if self._sticky_modifiers:
+                self._release_sticky_locked("voice_start")
         mode = preset.get("mode", "audio_only")
         keys = list(preset.get("keys") or [])
         if mode == "audio_only" or not keys:
@@ -297,6 +353,42 @@ class InputInjector:
         keys = mappings.get(token)
         if not keys:
             return
+
+        sticky = parse_sticky_action(keys)
+        release_pause = False
+        with self._lock:
+            if sticky is not None:
+                mods, trigger = sticky
+                if self._sticky_modifiers and self._sticky_modifiers != mods:
+                    self._release_sticky_locked("switch_sticky")
+                if not self._sticky_modifiers:
+                    for m in mods:
+                        if self._send_key(m, False):
+                            self._sticky_modifiers.append(m)
+                    self.logger.info("Sticky combo started: mods=%s trigger=%s", self._sticky_modifiers, trigger)
+                self._tap_single_locked(trigger)
+                self._arm_sticky_timer_locked()
+                return
+
+            if self._sticky_modifiers:
+                if len(keys) == 1 and keys[0].lower() in STICKY_CONFIRM_KEYS:
+                    self._release_sticky_locked("confirm_key")
+                    return
+                if len(keys) == 1 and keys[0].lower() in STICKY_CANCEL_KEYS:
+                    self._tap_single_locked(keys[0])
+                    self._release_sticky_locked("cancel_key")
+                    return
+                if len(keys) == 1 and keys[0].lower() in STICKY_NAV_KEYS:
+                    if self._send_key(keys[0], False):
+                        self._held_button_keys[token] = [keys[0]]
+                    self._arm_sticky_timer_locked()
+                    return
+                self._release_sticky_locked("other_key")
+                release_pause = True
+
+        if release_pause:
+            time.sleep(0.02)
+
         if len(keys) == 1:
             with self._lock:
                 if self._send_key(keys[0], False):
@@ -310,9 +402,12 @@ class InputInjector:
             if held:
                 for k in reversed(held):
                     self._send_key(k, True)
+                if self._sticky_modifiers and len(held) == 1 and held[0].lower() in STICKY_NAV_KEYS:
+                    self._arm_sticky_timer_locked()
 
     def release_all_held(self) -> None:
         with self._lock:
+            self._release_sticky_locked("release_all_held")
             for k in reversed(self._held_voice_keys):
                 self._send_key(k, True)
             self._held_voice_keys.clear()

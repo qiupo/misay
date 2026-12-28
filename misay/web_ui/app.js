@@ -55,7 +55,10 @@
     { label: "复制 (Ctrl+C)", keys: ["lctrl", "c"] },
     { label: "粘贴 (Ctrl+V)", keys: ["lctrl", "v"] },
     { label: "撤销 (Ctrl+Z)", keys: ["lctrl", "z"] },
-    { label: "切换窗口 (Alt+Tab)", keys: ["lalt", "tab"] },
+    { label: "切换窗口 · 智能连按多选 (按住Alt连按Tab)", keys: ["sticky:lalt+tab"] },
+    { label: "窗口列表 · 常驻方向键选 (Ctrl+Alt+Tab)", keys: ["lctrl", "lalt", "tab"] },
+    { label: "任务视图 · 全屏选窗口 (Win+Tab)", keys: ["lwin", "tab"] },
+    { label: "快速切回上一窗口 (单次 Alt+Tab)", keys: ["lalt", "tab"] },
     { label: "截图 (Win+Shift+S)", keys: ["lwin", "lshift", "s"] },
   ];
 
@@ -83,6 +86,8 @@
     vol_up: "音量+",
     vol_down: "音量−",
     vol_mute: "静音",
+    "sticky:lalt+tab": "智能连按 Alt+Tab",
+    "sticky:lctrl+tab": "智能连按 Ctrl+Tab",
     play_pause: "播放/暂停",
     next_track: "下一曲",
     prev_track: "上一曲",
@@ -238,7 +243,14 @@
         container.appendChild(plus);
       }
       const kbd = document.createElement("kbd");
-      kbd.textContent = KEY_DISPLAY[k] || k.toUpperCase();
+      if (KEY_DISPLAY[k]) {
+        kbd.textContent = KEY_DISPLAY[k];
+      } else if (k.startsWith("sticky:")) {
+        const pretty = k.slice(7).split("+").map((p) => KEY_DISPLAY[p] || p.toUpperCase()).join("+");
+        kbd.textContent = `智能连按 ${pretty}`;
+      } else {
+        kbd.textContent = k.toUpperCase();
+      }
       container.appendChild(kbd);
     });
   }

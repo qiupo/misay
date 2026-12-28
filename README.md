@@ -17,7 +17,7 @@
   - `Windows 语音输入 (Win+H)`、`微信输入法 (Ctrl+Win)`、`豆包输入法 (Right Alt)`、`Typeless (Right Alt)`、`纯虚拟麦克风`。
   - 实时 VU 电平条、麦克风增益调节、松手尾音缓冲防吞尾字。
 - **可视化 12 键按键映射页面**：
-  - 左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与**实时键盘录制快捷键**（录制期间自动暂停桌面按键注入防冲突）。
+  - 左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与**实时键盘录制快捷键**（录制期间自动暂停桌面按键注入防冲突）；内置多窗口切换动作（**智能连按 `Alt+Tab`**、常驻窗口列表 `Ctrl+Alt+Tab`、任务视图 `Win+Tab`）。
   - 默认映射：方向键、确认 `Enter`、返回 `Esc`、主页 `播放/暂停`、菜单 `右键菜单`、音量 `±`（电源键默认禁用防误触）。
 - **独立安装包 + 3 步引导向导**：
   - 安装包内置 Python 运行时、`VB-CABLE` 离线驱动包、Realtek 固件与全套依赖；无弹窗后台常驻系统托盘，支持开机自启。
@@ -44,7 +44,7 @@
 
 ## 快速上手（4 步）
 
-1. **安装软件**：运行打包好的 `Misay-Setup-0.4.1.exe`（需要管理员权限用于配置虚拟麦与 WinUSB 驱动），安装完成后会自动打开控制面板。
+1. **安装软件**：运行打包好的 `Misay-Setup-0.4.2.exe`（需要管理员权限用于配置虚拟麦与 WinUSB 驱动），安装完成后会自动打开控制面板。
 2. **第 1 步 — 安装 VB-CABLE**：在「安装向导 & 设备维护」中点击 **一键安装内置 VB-CABLE**（程序会自动保护你的默认外放音箱，并把 `CABLE Output` 设为默认麦克风）。
 3. **第 2 步 — 接管蓝牙棒**：选择独立 USB 蓝牙棒（如 `Bluetooth Radio · Realtek RTL8851BU`），点击 **接管此蓝牙棒**（不影响 Wi-Fi 与有线网卡）。
 4. **第 3 步 — 配对遥控器**：同时按住小米 4S 遥控器的 **「主页键 + 菜单键」** 进入配对模式，控制面板变为绿色「已连接」后即可切换收音模式和语音输入预设开始使用！
@@ -127,7 +127,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 # 直接启动控制面板与托盘
 .\.venv\Scripts\python.exe -m misay --tray
-# 打包独立 exe 与 Misay-Setup-0.4.1.exe（会自动准备图标、PyInstaller 与 Inno Setup 7）
+# 打包独立 exe 与 Misay-Setup-0.4.2.exe（会自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
 

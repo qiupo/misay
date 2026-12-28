@@ -16,7 +16,7 @@ import numpy as np
 
 from misay.audio_bridge import H2_SEQ, MSBC_SR, MSBC_SYNCWORD, MsbcDecoder, resample_int16
 from misay.config import DEFAULT_BUTTON_MAPPINGS, MIC_MODES, VOICE_PRESETS, MisayConfig, load_config, save_config
-from misay.input_injector import InputInjector, decode_consumer_report
+from misay.input_injector import InputInjector, decode_consumer_report, parse_sticky_action
 from misay.paths import get_config_path, resource_path
 from misay.proc_utils import NO_WINDOW
 from misay.rtk_v2_firmware import (
@@ -143,6 +143,186 @@ class TestInputInjector(unittest.TestCase):
 
         self.assertNotEqual(NO_WINDOW, 0)
 
+        self.assertNotEqual(NO_WINDOW, 0)
+
+    def _make_recording_injector(self, timeout_s: float = 0.12):
+        events = []
+
+        class RecordingInjector(InputInjector):
+            def _send_key(self, key_name: str, is_up: bool) -> bool:
+                events.append((key_name, is_up))
+                return True
+
+        return RecordingInjector(sticky_timeout_s=timeout_s), events
+
+    def test_parse_sticky_action(self):
+        self.assertEqual(parse_sticky_action(["sticky:lalt+tab"]), (["lalt"], "tab"))
+        self.assertEqual(parse_sticky_action(["sticky:lctrl+tab"]), (["lctrl"], "tab"))
+        self.assertEqual(parse_sticky_action(["sticky:lctrl+lshift+tab"]), (["lctrl", "lshift"], "tab"))
+        self.assertIsNone(parse_sticky_action(["lalt", "tab"]))
+        self.assertIsNone(parse_sticky_action(["sticky:lalt"]))
+        self.assertIsNone(parse_sticky_action(["sticky:lalt+nonexistent"]))
+        self.assertIsNone(parse_sticky_action([]))
+
+    def test_sticky_alt_tab_multi_tap_and_auto_release(self):
+        import time
+
+        inj, ev = self._make_recording_injector(timeout_s=0.12)
+        mapping = {"kbd:0x65": ["sticky:lalt+tab"]}
+        for _ in range(3):
+            inj.on_button_press("kbd:0x65", mapping)
+            inj.on_button_release("kbd:0x65")
+            time.sleep(0.03)
+        self.assertEqual(
+            ev,
+            [
+                ("lalt", False),
+                ("tab", False),
+                ("tab", True),
+                ("tab", False),
+                ("tab", True),
+                ("tab", False),
+                ("tab", True),
+            ],
+        )
+        time.sleep(0.18)
+        self.assertEqual(ev[-1], ("lalt", True))
+        self.assertEqual(ev.count(("lalt", True)), 1)
+
+    def test_sticky_alt_tab_dpad_nav_and_ok_commit_swallows_enter(self):
+        import time
+
+        inj, ev = self._make_recording_injector(timeout_s=0.12)
+        mapping = {
+            "kbd:0x65": ["sticky:lalt+tab"],
+            "kbd:0x4F": ["right"],
+            "kbd:0x28": ["enter"],
+        }
+        inj.on_button_press("kbd:0x65", mapping)
+        inj.on_button_release("kbd:0x65")
+        time.sleep(0.06)
+        inj.on_button_press("kbd:0x4F", mapping)
+        inj.on_button_release("kbd:0x4F")
+        time.sleep(0.06)
+        # Timer should have been renewed by arrow navigation, so lalt is still held
+        self.assertNotIn(("lalt", True), ev)
+        inj.on_button_press("kbd:0x28", mapping)
+        inj.on_button_release("kbd:0x28")
+        self.assertEqual(
+            ev,
+            [
+                ("lalt", False),
+                ("tab", False),
+                ("tab", True),
+                ("right", False),
+                ("right", True),
+                ("lalt", True),
+            ],
+        )
+        self.assertFalse(any(k == "enter" for k, _ in ev))
+        time.sleep(0.18)
+        self.assertEqual(ev.count(("lalt", True)), 1)
+
+    def test_sticky_alt_tab_back_cancels_with_esc_before_releasing_alt(self):
+        import time
+
+        inj, ev = self._make_recording_injector(timeout_s=0.2)
+        mapping = {
+            "kbd:0x65": ["sticky:lalt+tab"],
+            "kbd:0xF1": ["esc"],
+        }
+        inj.on_button_press("kbd:0x65", mapping)
+        inj.on_button_release("kbd:0x65")
+        inj.on_button_press("kbd:0xF1", mapping)
+        inj.on_button_release("kbd:0xF1")
+        self.assertEqual(
+            ev,
+            [
+                ("lalt", False),
+                ("tab", False),
+                ("tab", True),
+                ("esc", False),
+                ("esc", True),
+                ("lalt", True),
+            ],
+        )
+        time.sleep(0.25)
+        self.assertEqual(ev.count(("lalt", True)), 1)
+
+    def test_sticky_alt_tab_safety_release_on_other_key_voice_and_disconnect(self):
+        import time
+
+        # 1. Other key releases lalt before dispatching itself
+        inj, ev = self._make_recording_injector(timeout_s=0.12)
+        mapping = {"kbd:0x65": ["sticky:lalt+tab"], "kbd:0x80": ["vol_up"]}
+        inj.on_button_press("kbd:0x65", mapping)
+        inj.on_button_press("kbd:0x80", mapping)
+        inj.on_button_release("kbd:0x80")
+        self.assertEqual(
+            ev,
+            [
+                ("lalt", False),
+                ("tab", False),
+                ("tab", True),
+                ("lalt", True),
+                ("vol_up", False),
+                ("vol_up", True),
+            ],
+        )
+        time.sleep(0.16)
+        self.assertEqual(ev.count(("lalt", True)), 1)
+
+        # 2. Voice start releases lalt before voice shortcut
+        inj2, ev2 = self._make_recording_injector(timeout_s=0.12)
+        inj2.on_button_press("kbd:0x65", mapping)
+        inj2.on_voice_start({"mode": "hold", "keys": ["ralt"]})
+        self.assertEqual(
+            ev2,
+            [
+                ("lalt", False),
+                ("tab", False),
+                ("tab", True),
+                ("lalt", True),
+                ("ralt", False),
+            ],
+        )
+        time.sleep(0.16)
+        self.assertEqual(ev2.count(("lalt", True)), 1)
+
+        # 3. Disconnect / release_all_held releases lalt cleanly
+        inj3, ev3 = self._make_recording_injector(timeout_s=0.12)
+        inj3.on_button_press("kbd:0x65", mapping)
+        inj3.release_all_held()
+        self.assertEqual(ev3[-1], ("lalt", True))
+        time.sleep(0.16)
+        self.assertEqual(ev3.count(("lalt", True)), 1)
+
+    def test_ctrl_alt_tab_and_win_tab_combo_sequence(self):
+        inj, ev = self._make_recording_injector(timeout_s=0.12)
+        mapping = {
+            "kbd:0x65": ["lctrl", "lalt", "tab"],
+            "kbd:0x4A": ["lwin", "tab"],
+        }
+        inj.on_button_press("kbd:0x65", mapping)
+        inj.on_button_release("kbd:0x65")
+        inj.on_button_press("kbd:0x4A", mapping)
+        inj.on_button_release("kbd:0x4A")
+        self.assertEqual(
+            ev,
+            [
+                ("lctrl", False),
+                ("lalt", False),
+                ("tab", False),
+                ("tab", True),
+                ("lalt", True),
+                ("lctrl", True),
+                ("lwin", False),
+                ("tab", False),
+                ("tab", True),
+                ("lwin", True),
+            ],
+        )
+
 
 class TestConfigAndPaths(unittest.TestCase):
     def test_roundtrip_and_presets(self):
@@ -257,6 +437,9 @@ class TestWebServerAPI(unittest.TestCase):
                 map_res = call("/api/mappings", "POST", {"token": "kbd:0xF1", "keys": ["lctrl", "w"]})
                 self.assertEqual(map_res["button_mappings"]["kbd:0xF1"], ["lctrl", "w"])
 
+                sticky_res = call("/api/mappings", "POST", {"token": "kbd:0x65", "keys": ["sticky:lalt+tab"]})
+                self.assertEqual(sticky_res["button_mappings"]["kbd:0x65"], ["sticky:lalt+tab"])
+
                 rec_res = call("/api/recording-keys", "POST", {"paused": True})
                 self.assertTrue(rec_res["paused"])
                 self.assertTrue(injector.paused)
@@ -272,7 +455,7 @@ class TestWebServerAPI(unittest.TestCase):
                 self.assertEqual(applied["count"], 2)
 
                 state_res = call("/api/state")
-                self.assertEqual(state_res["version"], "0.4.1")
+                self.assertEqual(state_res["version"], "0.4.2")
                 self.assertEqual(state_res["repo_url"], "https://github.com/qiupo/misay")
 
                 diag_res = call("/api/diagnostics")
