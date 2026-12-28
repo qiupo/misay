@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Reversible WinUSB switcher for strictly the Ugreen 0BDA:B851 MI_00 Bluetooth interface.
+"""Reversible WinUSB switcher for a Bluetooth USB MI_00 interface.
 
-Target devnode (ONLY this node is ever modified):
-  USB\\VID_0BDA&PID_B851&MI_00\\6&14814B67&1&0000
-
-Never touches MI_02 (Wi-Fi) or Intel Ethernet.
+Pass the target PnP InstanceId as the second CLI arg or via MISAY_DONGLE_ID.
+Never touches MI_02 (Wi-Fi) or Ethernet adapters.
 """
 
 import ctypes
@@ -30,9 +28,22 @@ from ctypes import (
     sizeof,
 )
 
-TARGET_INSTANCE_ID = r"USB\VID_0BDA&PID_B851&MI_00\6&14814B67&1&0000"
-DEV_PARAMS_KEY = rf"SYSTEM\CurrentControlSet\Enum\{TARGET_INSTANCE_ID}\Device Parameters"
-INTERFACE_GUID = "{" + str(uuid.uuid5(uuid.NAMESPACE_DNS, "misay.winusb." + TARGET_INSTANCE_ID.upper())).upper() + "}"
+TARGET_INSTANCE_ID = ""
+DEV_PARAMS_KEY = ""
+INTERFACE_GUID = ""
+
+
+def _configure_target(instance_id: str) -> None:
+    global TARGET_INSTANCE_ID, DEV_PARAMS_KEY, INTERFACE_GUID
+    TARGET_INSTANCE_ID = instance_id.strip()
+    DEV_PARAMS_KEY = rf"SYSTEM\CurrentControlSet\Enum\{TARGET_INSTANCE_ID}\Device Parameters"
+    INTERFACE_GUID = (
+        "{" + str(uuid.uuid5(uuid.NAMESPACE_DNS, "misay.winusb." + TARGET_INSTANCE_ID.upper())).upper() + "}"
+    )
+
+
+if os.environ.get("MISAY_DONGLE_ID", "").strip():
+    _configure_target(os.environ["MISAY_DONGLE_ID"])
 
 DI_ENUMSINGLEINF = 0x00010000
 DI_FLAGSEX_ALLOWEXCLUDEDDRVS = 0x00000800
@@ -210,7 +221,7 @@ Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_DriverInfPath,DEVP
     Write-Host ("  $($_.KeyName) = $($_.Data)")
 }}
 Write-Host "=== UNTOUCHED SIBLING & ETHERNET CHECK ==="
-Get-PnpDevice -InstanceId 'USB\VID_0BDA&PID_B851&MI_02\6&14814B67&1&0002' -ErrorAction SilentlyContinue | ForEach-Object {{
+Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {{ $_.InstanceId -like 'USB\VID_0BDA&PID_B851&MI_02*' }} | ForEach-Object {{
     Write-Host ("  MI_02 WiFi: Status=$($_.Status) Problem=$($_.Problem) Name=$($_.FriendlyName)")
 }}
 Get-NetAdapter | Where-Object {{ $_.InterfaceDescription -like '*Intel*Ethernet*' }} | ForEach-Object {{
@@ -423,8 +434,15 @@ def restore():
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if len(sys.argv) != 2 or sys.argv[1] not in ("status", "takeover", "restore"):
-        print("Usage: win_dongle_winusb.py {status|takeover|restore}")
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in ("status", "takeover", "restore"):
+        print("Usage: win_dongle_winusb.py {status|takeover|restore} [instance_id]")
+        print("  (or set MISAY_DONGLE_ID; prefer misay.winusb_manager for automatic safety checks)")
+        return 1
+    if len(sys.argv) == 3:
+        _configure_target(sys.argv[2])
+    if not TARGET_INSTANCE_ID:
+        print("ERROR: Missing target PnP InstanceId. Pass it as arg 2 or set MISAY_DONGLE_ID.")
+        print("       Example: set MISAY_DONGLE_ID=USB\\VID_0BDA&PID_B851&MI_00\\<instance>")
         return 1
     cmd = sys.argv[1]
     rc = 0

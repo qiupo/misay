@@ -44,7 +44,7 @@ from bumble.keys import JsonKeyStore
 from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.transport import open_transport
 
-TARGET_ADDR_STR = "18:BF:1C:EB:89:99"
+TARGET_ADDR_STR = os.environ.get("MISAY_TARGET_ADDR", "").strip().upper()
 TARGET_NAME_KEYWORDS = ("小米", "mi rc", "xiaomi")
 DEFAULT_USB_MONIKER = "usb:0bda:b851"
 BOND_STORE_PATH = r"C:\misay\bonds.json"
@@ -246,7 +246,7 @@ async def cmd_pair_and_capture(moniker: str, timeout_sec: float = 75.0):
                 addr_bare = addr_s.split("/")[0]
                 name = ad_name(adv)
                 name_low = name.lower()
-                raw_match = (addr_bare == TARGET_ADDR_STR) or any(
+                raw_match = (bool(TARGET_ADDR_STR) and addr_bare == TARGET_ADDR_STR) or any(
                     kw in name_low for kw in TARGET_NAME_KEYWORDS
                 )
                 if raw_match and not adv.is_connectable:

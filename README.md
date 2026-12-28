@@ -44,7 +44,7 @@
 
 ## 快速上手（4 步）
 
-1. **安装软件**：运行打包好的 `Misay-Setup-0.4.0.exe`（需要管理员权限用于配置虚拟麦与 WinUSB 驱动），安装完成后会自动打开控制面板。
+1. **安装软件**：运行打包好的 `Misay-Setup-0.4.1.exe`（需要管理员权限用于配置虚拟麦与 WinUSB 驱动），安装完成后会自动打开控制面板。
 2. **第 1 步 — 安装 VB-CABLE**：在「安装向导 & 设备维护」中点击 **一键安装内置 VB-CABLE**（程序会自动保护你的默认外放音箱，并把 `CABLE Output` 设为默认麦克风）。
 3. **第 2 步 — 接管蓝牙棒**：选择独立 USB 蓝牙棒（如 `Bluetooth Radio · Realtek RTL8851BU`），点击 **接管此蓝牙棒**（不影响 Wi-Fi 与有线网卡）。
 4. **第 3 步 — 配对遥控器**：同时按住小米 4S 遥控器的 **「主页键 + 菜单键」** 进入配对模式，控制面板变为绿色「已连接」后即可切换收音模式和语音输入预设开始使用！
@@ -57,15 +57,15 @@
 
 每个人的电脑蓝牙棒、内置蓝牙芯片、遥控器型号甚至操作系统都不一样。Misay 内置了**热插拔插件机制**和**一键脱敏诊断报告**：
 
-1. 打开 Misay 控制面板 → **安装向导 & 设备维护 → 插件扩展 & AI 适配助手**，点击 **「一键复制 AI 硬件诊断报告」**（会自动隐藏 Windows 用户名）。
-2. 把本仓库地址 + 诊断报告发给你的 AI（Claude Code / Cursor / Codex / Antigravity 等），直接复制下方对应提示词。
+1. 打开 Misay 控制面板 → **安装向导 & 设备维护 → 插件扩展 & AI 适配助手**，点击 **「一键复制 AI 硬件诊断报告」**（会自动隐藏 Windows 用户名，并附带远端 GitHub 仓库直链与离线插件接口速查）。
+2. 把诊断报告直接粘贴给你的 AI（Claude Code / Cursor / Codex / Antigravity 或任意网页 AI），再配上以下任意提示词——**无需在本地下载源码仓库**。
 3. 把 AI 生成的 `.py` 插件放进 **`%LOCALAPPDATA%\Misay\plugins\firmware\`**（蓝牙棒插件）或 **`remotes\`**（遥控器插件），重启 `Misay.exe` 即刻生效——**不用装 Python，也不用重新打包 exe**！
 
 <details>
 <summary><b>提示词模板 1：我换了另一款蓝牙棒 / 用电脑自带蓝牙连不上或冷启动失效</b></summary>
 
 ```text
-请先阅读这个仓库里的 AGENTS.md 和 docs/AI_ADAPTATION_GUIDE.md，再根据下面的 Misay 硬件诊断报告，帮我写一个放到 %LOCALAPPDATA%\Misay\plugins\firmware\ 的 FirmwareProvider 插件，让我的蓝牙适配器能够正常初始化和冷启动恢复，不需要改动或重新打包 Misay.exe。
+我本地只安装了 Windows 版 Misay 安装包，没有克隆源码仓库。请先联网读取远端 GitHub 仓库 https://github.com/qiupo/misay 中的 AGENTS.md 与 docs/AI_ADAPTATION_GUIDE.md（若无法访问 GitHub，请直接参照诊断报告末尾第 7 节「离线兜底：插件接口速查」），再根据下面的硬件诊断报告，帮我写一个放到 %LOCALAPPDATA%\Misay\plugins\firmware\ 的单文件 FirmwareProvider 插件，让我的蓝牙适配器能够正常初始化和冷启动恢复，无需重新打包 Misay.exe。
 
 （在这里粘贴诊断报告）
 ```
@@ -75,7 +75,7 @@
 <summary><b>提示词模板 2：我手里是另一代小米/电视蓝牙语音遥控器（不是 4S）</b></summary>
 
 ```text
-请先阅读这个仓库里的 AGENTS.md 和 docs/AI_ADAPTATION_GUIDE.md，我想用 Misay 接入我手头另一款蓝牙语音遥控器。请告诉我如何先抓取它的 GATT/Report 描述，再帮我生成一个放到 %LOCALAPPDATA%\Misay\plugins\remotes\ 的 RemoteProfile 插件（含按键映射与语音开关逻辑）。
+我本地只安装了 Windows 版 Misay 安装包，没有克隆源码仓库。请先联网读取远端 GitHub 仓库 https://github.com/qiupo/misay 中的 AGENTS.md 与 docs/AI_ADAPTATION_GUIDE.md（若无法访问 GitHub，请直接参照诊断报告末尾第 7 节「离线兜底：插件接口速查」），我想接入另一款蓝牙语音遥控器。请告诉我如何先抓取它的 GATT/Report 描述，再帮我生成一个放到 %LOCALAPPDATA%\Misay\plugins\remotes\ 的单文件 RemoteProfile 插件（含按键映射与语音开关逻辑）。
 
 （在这里粘贴诊断报告）
 ```
@@ -85,7 +85,7 @@
 <summary><b>提示词模板 3：我想把 Misay 移植到 macOS 或 Linux</b></summary>
 
 ```text
-请先阅读这个仓库里的 AGENTS.md 和 docs/AI_ADAPTATION_GUIDE.md（特别是第 3 节跨平台替换表），帮我在 macOS（BlackHole）/ Linux（PipeWire）上复用 Misay 的核心 mSBC 解码与 ToggleKeyMachine 状态机，给出最小可运行方案。
+请先读取远端 GitHub 仓库 https://github.com/qiupo/misay 中的 AGENTS.md 和 docs/AI_ADAPTATION_GUIDE.md（特别是第 3 节跨平台替换表），帮我在 macOS（BlackHole）/ Linux（PipeWire）上复用 Misay 的核心 mSBC 解码与 ToggleKeyMachine 状态机，给出最小可运行方案。
 ```
 </details>
 
@@ -127,7 +127,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 # 直接启动控制面板与托盘
 .\.venv\Scripts\python.exe -m misay --tray
-# 打包独立 exe 与 Misay-Setup-0.4.0.exe（会自动准备图标、PyInstaller 与 Inno Setup 7）
+# 打包独立 exe 与 Misay-Setup-0.4.1.exe（会自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
 

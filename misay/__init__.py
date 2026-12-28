@@ -5,7 +5,13 @@ from __future__ import annotations
 import os
 import sys
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
+
+REPO_OWNER = "qiupo"
+REPO_NAME = "misay"
+REPO_BRANCH = "main"
+REPO_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}"
+REPO_RAW_BASE = f"https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}/{REPO_BRANCH}"
 
 _LIBUSB_INITIALIZED = False
 

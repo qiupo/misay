@@ -1,5 +1,8 @@
 # AI 适配与插件开发指南
 
+> 远端 GitHub 仓库：<https://github.com/qiupo/misay>（分支 `main`）  
+> 只安装了 Windows 版 `Misay-Setup.exe` 的用户本地没有源码仓库，AI 助手可直接联网读取本指南、`AGENTS.md` 及模板文件（`misay/plugins/firmware/_template.py`、`misay/plugins/remotes/_template.py`），也可直接参照诊断报告末尾第 7 节「离线兜底：插件接口速查」编写插件。
+
 如果你的电脑使用了**不同的 USB 蓝牙棒 / 内置蓝牙**，或者你手里是**另一款蓝牙语音遥控器**，不需要从头修改主程序或重新打包 `Misay.exe`——只要让你的 AI 读完本指南和 `AGENTS.md`，生成一个单文件 `.py` 插件放入 `%LOCALAPPDATA%\Misay\plugins\`，重启 Misay 即可生效！
 
 ---

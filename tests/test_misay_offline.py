@@ -271,10 +271,23 @@ class TestWebServerAPI(unittest.TestCase):
                 self.assertEqual(cfg.mic_mode, "toggle")
                 self.assertEqual(applied["count"], 2)
 
+                state_res = call("/api/state")
+                self.assertEqual(state_res["version"], "0.4.1")
+                self.assertEqual(state_res["repo_url"], "https://github.com/qiupo/misay")
+
                 diag_res = call("/api/diagnostics")
                 self.assertIn("markdown", diag_res)
-                self.assertIn("Misay 硬件诊断报告", diag_res["markdown"])
-                self.assertNotIn("C:\\Users\\Administrator", diag_res["markdown"])
+                md = diag_res["markdown"]
+                self.assertIn("Misay 硬件诊断报告", md)
+                self.assertIn("https://github.com/qiupo/misay", md)
+                self.assertIn("https://raw.githubusercontent.com/qiupo/misay/main/AGENTS.md", md)
+                self.assertIn("docs/AI_ADAPTATION_GUIDE.md", md)
+                self.assertIn("FirmwareProvider", md)
+                self.assertIn("RemoteProfile", md)
+                self.assertIn("离线兜底", md)
+                self.assertNotIn("本仓库", md)
+                self.assertNotIn("本项目", md)
+                self.assertNotIn("C:\\Users\\Administrator", md)
             finally:
                 srv.stop()
                 ws_mod.save_config = orig_save

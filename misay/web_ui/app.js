@@ -453,6 +453,11 @@
     document.getElementById("wiz-pair-details").textContent =
       `目标遥控器：${appState.config.target_address || "未绑定（将自动扫描小米遥控器）"} · 配对密钥：${appState.bond_exists ? "已保存" : "无"} · 状态：${STATUS_TEXT[ble.status] || ble.status}`;
 
+    const repoLink = document.getElementById("link-github-repo");
+    if (repoLink && appState.repo_url) {
+      repoLink.href = appState.repo_url;
+    }
+
     const plgEl = document.getElementById("plugins-summary");
     if (plgEl && appState.plugins) {
       const fw = (appState.plugins.firmware || []).map((p) => `${p.name}(${p.source === "user" ? "用户" : "内置"})`).join("、");

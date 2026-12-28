@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from misay import __version__, vbcable_manager, winusb_manager
+from misay import REPO_BRANCH, REPO_RAW_BASE, REPO_URL, __version__, vbcable_manager, winusb_manager
 from misay.paths import get_log_path, get_user_plugins_dir, is_frozen
 from misay.plugins.loader import describe_plugins
 from misay.proc_utils import run_hidden
@@ -70,6 +70,8 @@ def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
 
     return {
         "misay_version": __version__,
+        "repo_url": REPO_URL,
+        "repo_raw_base": REPO_RAW_BASE,
         "frozen": is_frozen(),
         "os": platform.platform(),
         "python": platform.python_version(),
@@ -114,11 +116,22 @@ def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
 
 def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
     """Format diagnostic dict into a copy-paste-ready Markdown prompt for any AI coding agent."""
+    repo_url = diag.get("repo_url") or REPO_URL
+    raw_base = diag.get("repo_raw_base") or REPO_RAW_BASE
     lines: List[str] = [
         "# Misay 硬件诊断报告（发给 AI 适配用）",
         "",
-        "> 请先阅读本仓库的 `AGENTS.md` 与 `docs/AI_ADAPTATION_GUIDE.md`，",
-        "> 再根据下方硬件诊断信息，为这台电脑生成可热插拔放入 `%LOCALAPPDATA%\\Misay\\plugins\\` 的适配插件（无需重打包 exe）。",
+        "> **重要说明**：用户本地**仅安装了 Windows 版 Misay 安装包**，**没有下载或克隆源码仓库**；请勿要求用户手动编译或重打包 `Misay.exe`。",
+        "> 请先通过远端 GitHub 仓库阅读规范与模板，再根据下方硬件诊断信息，生成一个可热插拔放入 `%LOCALAPPDATA%\\Misay\\plugins\\` 的单文件 `.py` 插件（重启 `Misay.exe` 即生效）。",
+        ">",
+        f"> - 远端仓库：`{repo_url}`（分支 `{REPO_BRANCH}`）",
+        f"> - 浅克隆参考：`git clone --depth 1 {repo_url}.git`",
+        f"> - `AGENTS.md`: `{raw_base}/AGENTS.md`",
+        f"> - `docs/AI_ADAPTATION_GUIDE.md`: `{raw_base}/docs/AI_ADAPTATION_GUIDE.md`",
+        f"> - 固件插件模板：`{raw_base}/misay/plugins/firmware/_template.py`",
+        f"> - 遥控器插件模板：`{raw_base}/misay/plugins/remotes/_template.py`",
+        ">",
+        "> 若当前 AI 环境无法访问 GitHub，请直接参照报告末尾第 7 节「离线兜底：插件接口速查」编写即可。",
         "",
         "## 1. 环境概览",
         f"- Misay 版本: `{diag['misay_version']}` (frozen={diag['frozen']})",
@@ -168,5 +181,53 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
 
     lines.extend(["", "## 6. 最近日志（已脱敏用户名）", "```text"])
     lines.extend(diag.get("log_tail") or ["(暂无日志)"])
-    lines.extend(["```", ""])
+    lines.extend(
+        [
+            "```",
+            "",
+            "## 7. 离线兜底：插件接口速查（无法访问 GitHub 时直接按此规范编写）",
+            "",
+            "- 放置目录（文件名**不要**以 `_` 开头；设置 `priority = 50` 以覆盖内置插件 `100..140`）：",
+            "  - 蓝牙适配器/固件插件：`%LOCALAPPDATA%\\Misay\\plugins\\firmware\\<name>.py`",
+            "  - 遥控器协议插件：`%LOCALAPPDATA%\\Misay\\plugins\\remotes\\<name>.py`",
+            "- 固件插件基类（`FirmwareProvider`）：",
+            "  ```python",
+            "  from misay.plugins.firmware.base import ControllerVersionInfo, FirmwareContext, FirmwareProvider",
+            "  # ControllerVersionInfo 字段: hci_version, hci_subversion, lmp_version, lmp_subversion, company_identifier",
+            "  # FirmwareContext 字段: firmware_path (str), cache_dir (Path, 缓存的 DriverStore rtk 文件), logger",
+            "  class MyDongleProvider(FirmwareProvider):",
+            "      name = 'my_dongle'",
+            "      description = '简述适配芯片'",
+            "      priority = 50",
+            "      def matches(self, info: ControllerVersionInfo) -> bool: ...",
+            "      async def ensure_loaded(self, host, info: ControllerVersionInfo, ctx: FirmwareContext) -> str:",
+            "          # 通过 await host.send_command(...) 下发 HCI 命令；返回 'uploaded' 或 'already_loaded'",
+            "          ...",
+            "  ```",
+            "- 遥控器插件基类（`RemoteProfile`）：",
+            "  ```python",
+            "  from typing import Dict, List, Optional, Set, Tuple",
+            "  from misay.plugins.remotes.base import RemoteProfile",
+            "  class MyRemoteProfile(RemoteProfile):",
+            "      name = 'my_remote'",
+            "      description = '简述遥控器型号'",
+            "      priority = 50",
+            "      name_keywords = ('keyword',)",
+            "      hid_service_uuid = 0x1812",
+            "      mic_enable_report_id = 4",
+            "      def get_mic_enable_payload(self, enable: bool) -> Tuple[int, bytes]: ...",
+            "      def parse_voice_control(self, rid: Optional[int], raw: bytes) -> Optional[str]:  # 'down' | 'up' | None",
+            "          ...",
+            "      def extract_audio_frame(self, rid: Optional[int], raw: bytes, pending_20b: Dict[int, bytes]) -> Optional[bytes]:  # 60B H2 mSBC",
+            "          ...",
+            "      def parse_non_voice_keys(self, rid: Optional[int], rtype: Optional[int], raw: bytes) -> Optional[Tuple[str, Set[str], bool]]:",
+            "          # 返回 (group_key, active_tokens, voice_key_down) 或 None",
+            "          ...",
+            "  ```",
+            "- 安全红线：",
+            "  - 严禁触碰 Wi-Fi (`MI_02`) / 有线网卡；严禁将系统默认播放设备切为 `CABLE Input`。",
+            "  - 若插件需启动子进程，请使用 `misay.proc_utils.run_hidden` 避免闪黑框。",
+            "",
+        ]
+    )
     return redact_text("\n".join(lines))

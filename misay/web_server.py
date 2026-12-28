@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from misay import __version__, audio_policy, vbcable_manager, winusb_manager
+from misay import REPO_URL, __version__, audio_policy, vbcable_manager, winusb_manager
 from misay.config import DEFAULT_BUTTON_MAPPINGS, MIC_MODES, VOICE_PRESETS, MisayConfig, save_config
 from misay.paths import (
     get_config_path,
@@ -241,6 +241,7 @@ class ControlPanelServer:
             self._cached_dongles = winusb_manager.list_bluetooth_usb_dongles()
         data = self._build_live_state()
         data["presets"] = VOICE_PRESETS
+        data["repo_url"] = REPO_URL
         data["mic_modes"] = MIC_MODES
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
         data["plugins"] = describe_plugins()

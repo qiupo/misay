@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build self-contained Misay.exe (PyInstaller) and Misay-Setup-0.2.0.exe (Inno Setup 7)."""
+"""Build self-contained Misay.exe (PyInstaller) and Misay-Setup-<version>.exe (Inno Setup 7)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,11 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from misay import __version__
+
 RES_DIR = ROOT / "resources"
 DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
@@ -136,7 +141,7 @@ def main() -> int:
     iss = ROOT / "packaging" / "misay_installer.iss"
     subprocess.check_call([str(iscc), str(iss)], cwd=str(ROOT))
 
-    installer = DIST_DIR / "Misay-Setup-0.4.0.exe"
+    installer = DIST_DIR / f"Misay-Setup-{__version__}.exe"
     if not installer.exists():
         raise FileNotFoundError(f"Expected installer missing: {installer}")
     print(f"BUILD_SUCCESS: {installer} ({installer.stat().st_size:,} bytes)")
