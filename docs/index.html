@@ -39,6 +39,7 @@
         <a href="#how-it-works">工作原理</a>
         <a href="#dongles">蓝牙棒</a>
         <a href="#ai-plugins">AI 适配</a>
+        <a href="#faq">常见问题</a>
       </nav>
 
       <div class="nav-actions">
@@ -69,48 +70,74 @@
   </header>
 
   <main id="top">
-    <!-- Compact Intro -->
+    <!-- Balanced 2-column Intro -->
     <section class="intro">
-      <div class="container">
-        <h1 class="intro-title">Misay</h1>
-        <p class="intro-desc">把闲置的小米电视 4S 蓝牙语音遥控器（<code class="mono">2717:32B8</code>）接入 Windows，作为无线语音输入麦克风与 12 键自定义快捷键控制器使用。</p>
-        <p class="intro-meta">Windows 10/11 x64 · WinUSB + Google Bumble + VB-CABLE · MIT 开源</p>
-        <div class="intro-actions">
-          <a href="https://github.com/qiupo/misay" class="btn btn-primary" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
-          <a href="#features" class="btn btn-secondary">查看功能列表</a>
+      <div class="container intro-grid">
+        <div class="intro-copy">
+          <h1 class="intro-title">Misay</h1>
+          <p class="intro-desc">把闲置的小米电视 4S 蓝牙语音遥控器（<code>2717:32B8</code>）接入 Windows，作为无线语音输入麦克风与 12 键自定义快捷键控制器使用。</p>
+          <div class="intro-actions">
+            <a href="https://github.com/qiupo/misay" class="btn btn-primary" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
+            <a href="#features" class="btn btn-secondary">查看功能列表</a>
+          </div>
         </div>
+
+        <dl class="spec-grid" aria-label="项目关键规格">
+          <div class="spec-cell">
+            <dt>适配遥控器</dt>
+            <dd>小米电视 4S (2717:32B8)</dd>
+          </div>
+          <div class="spec-cell">
+            <dt>运行平台</dt>
+            <dd>Windows 10 / 11 x64</dd>
+          </div>
+          <div class="spec-cell">
+            <dt>实测音频流</dt>
+            <dd>143 ms 起流 · 0 丢帧</dd>
+          </div>
+          <div class="spec-cell">
+            <dt>扩展与协议</dt>
+            <dd>.py 热插拔插件 · MIT</dd>
+          </div>
+        </dl>
       </div>
     </section>
 
-    <!-- Feature Overview (2 + 2 + 1 grid) -->
+    <!-- Balanced 1 + 2 + 2 Feature Grid -->
     <section id="features" class="section">
       <div class="container">
         <h2 class="section-title">功能列表</h2>
         <p class="section-lead">目前包含以下 5 个模块，安装配置完成后常驻系统托盘运行。</p>
 
         <div class="feature-grid">
-          <!-- Module 1 -->
-          <article class="feature-card reveal">
-            <h3 class="card-title">无线语音麦克风与收音调节</h3>
-            <ul class="feature-list">
-              <li>通过 <code class="mono">PyAV</code> 流式解码 16 kHz mSBC 音频，重采样至 48 kHz 后送入 <code class="mono">VB-CABLE</code> 虚拟麦克风。</li>
-              <li>控制面板提供实时 VU 电平条、增益调节（<code class="mono">0.2x - 4.0x</code>）、松手尾音缓冲（防吞尾字）与 1 秒 440 Hz 测试音。</li>
-              <li>支持 3 种收音模式实时切换，无需重连蓝牙（实测 Report 4 独立开麦起流 <code class="mono">143 ms</code>、帧率 <code class="mono">133.34 fps</code>、<code class="mono">0</code> 丢帧）：</li>
-            </ul>
+          <!-- Row 1: Full-width 2-col Audio Module -->
+          <article class="feature-card feature-wide">
+            <div class="wide-columns wide-align-center">
+              <div class="card-stack">
+                <h3 class="card-title">无线语音麦克风与 3 种收音模式</h3>
+                <ul class="feature-list">
+                  <li>通过 <code>PyAV</code> 流式解码 16 kHz mSBC 音频，重采样至 48 kHz 后送入 <code>VB-CABLE</code> 虚拟麦克风。</li>
+                  <li>控制面板提供实时 VU 电平条、增益调节（<code>0.2x - 4.0x</code>）、松手尾音缓冲（防吞尾字）与 1 秒 440 Hz 测试音。</li>
+                  <li>通过 <code>Report 4</code> 独立开关麦指令控制传流，支持 3 种模式实时切换且无需重连蓝牙。</li>
+                </ul>
+              </div>
 
-            <div class="mode-tabs" role="group" aria-label="切换收音模式说明">
-              <button type="button" class="mode-btn" data-mic-mode="hold" aria-pressed="true">长按说话</button>
-              <button type="button" class="mode-btn" data-mic-mode="toggle" aria-pressed="false">点按开关</button>
-              <button type="button" class="mode-btn" data-mic-mode="always_on" aria-pressed="false">常开麦克风</button>
-            </div>
-            <div class="mode-panel" aria-live="polite">
-              <p id="mic-mode-title" class="mode-panel-title">长按说话（默认）</p>
-              <p id="mic-mode-desc" class="mode-panel-desc">按住语音键开麦收音，松手后保留一段尾音缓冲再停止传流，耗电最低。</p>
+              <div class="mode-widget">
+                <div class="mode-tabs" role="group" aria-label="切换收音模式说明">
+                  <button type="button" class="mode-btn" data-mic-mode="hold" aria-pressed="true">长按说话</button>
+                  <button type="button" class="mode-btn" data-mic-mode="toggle" aria-pressed="false">点按开关</button>
+                  <button type="button" class="mode-btn" data-mic-mode="always_on" aria-pressed="false">常开麦克风</button>
+                </div>
+                <div class="mode-panel" aria-live="polite">
+                  <p id="mic-mode-title" class="mode-panel-title">长按说话（默认）</p>
+                  <p id="mic-mode-desc" class="mode-panel-desc">按住语音键开麦收音，松手后保留一段尾音缓冲再停止传流，耗电最低。</p>
+                </div>
+              </div>
             </div>
           </article>
 
-          <!-- Module 2 -->
-          <article class="feature-card reveal">
+          <!-- Row 2: 2 Equal Cards -->
+          <article class="feature-card">
             <h3 class="card-title">语音输入法快捷联动</h3>
             <p class="card-body">在语音开始和结束时自动发送对应输入法快捷键，开箱内置 5 套预设：</p>
             <div class="chip-list">
@@ -122,17 +149,16 @@
             </div>
             <ul class="feature-list">
               <li>支持自定义语音快捷键录制，可选按住触发或点按切换模式。</li>
-              <li><code class="mono">SendInput</code> 同时写入 <code class="mono">wVk</code> 与 <code class="mono">wScan</code>（不设置 <code class="mono">KEYEVENTF_SCANCODE</code>），保留左右修饰键身份以兼容输入法全局钩子。</li>
+              <li><code>SendInput</code> 同时写入 <code>wVk</code> 与 <code>wScan</code>（不设 <code>KEYEVENTF_SCANCODE</code>），保留左右修饰键以兼容全局钩子。</li>
             </ul>
           </article>
 
-          <!-- Module 3 -->
-          <article class="feature-card reveal">
+          <article class="feature-card">
             <h3 class="card-title">12 键可视化映射与多窗口切换</h3>
             <ul class="feature-list">
-              <li>控制面板左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉选择与实时键盘录制。</li>
-              <li>录制快捷键期间自动暂停桌面按键注入，避免冲突；支持一键恢复默认映射或单独禁用某个按键（电源键默认禁用）。</li>
-              <li>支持 4 种窗口切换动作：</li>
+              <li>左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与键盘录制（录制期间自动暂停桌面按键注入）。</li>
+              <li>支持一键恢复默认映射或单独禁用按键（电源键默认禁用）。</li>
+              <li>内置 4 种窗口切换动作：</li>
             </ul>
             <div class="chip-list">
               <span class="chip">智能连按 Alt+Tab</span>
@@ -140,34 +166,29 @@
               <span class="chip">Win+Tab 任务视图</span>
               <span class="chip">单次 Alt+Tab</span>
             </div>
-            <p class="card-body">选择「智能连按 Alt+Tab」后，首次按下保持 LAlt 并点按 Tab，继续连按或使用方向键可选取第 3、4、5 个窗口；按 OK 释放 LAlt 切入（不误发回车），按返回先发 Esc 再松 LAlt，停按 1.4 秒自动释放。断连或开始语音输入时也会强制释放修饰键。</p>
+            <p class="card-body">选择「智能连按 Alt+Tab」后，首次按下保持 LAlt 并点按 Tab，连按或用方向键可选第 3、4、5 个窗口；按 OK 释放 LAlt 切入（不误发回车），按返回先发 Esc 再松 LAlt，停按 1.4 秒自动释放。断连或开始语音输入时强制释放修饰键。</p>
           </article>
 
-          <!-- Module 4 -->
-          <article class="feature-card reveal">
+          <!-- Row 3: 2 Equal Cards -->
+          <article class="feature-card">
             <h3 class="card-title">安装向导、系统托盘与安全机制</h3>
             <ul class="feature-list">
-              <li>内置本地 Web 控制面板（仅监听 <code class="mono">127.0.0.1</code> 并使用随机 Token 鉴权），配合系统托盘菜单与开机自启。</li>
+              <li>内置本地 Web 控制面板（仅监听 <code>127.0.0.1</code> + 随机 Token 鉴权），配合系统托盘菜单与开机自启。</li>
               <li>3 步引导向导：静默安装 VB-CABLE 虚拟麦、接管独立 USB 蓝牙棒（WinUSB）、配对连接遥控器。</li>
-              <li>安全限制：代码层硬性屏蔽 Wi-Fi（如 <code class="mono">MI_02</code>）与有线网卡，只允许接管蓝牙接口。</li>
-              <li>安装 VB-CABLE 后立即校验并恢复原本的 Windows 默认外放扬声器，避免声音被路由到 <code class="mono">CABLE Input</code>。</li>
-              <li>所有子进程统一隐藏控制台窗口执行，避免唤醒时闪黑框；支持随时一键恢复原厂蓝牙驱动。</li>
+              <li>代码层硬性屏蔽 Wi-Fi（如 <code>MI_02</code>）与有线网卡，只允许接管蓝牙接口。</li>
+              <li>安装 VB-CABLE 后立即校验并恢复原本的 Windows 默认外放扬声器，避免声音被切到 <code>CABLE Input</code>。</li>
+              <li>所有子进程隐藏控制台窗口执行，避免唤醒时闪黑框；支持随时一键恢复原厂蓝牙驱动。</li>
             </ul>
           </article>
 
-          <!-- Module 5 (Full width) -->
-          <article class="feature-card feature-wide reveal">
+          <article class="feature-card">
             <h3 class="card-title">多蓝牙棒兼容与热插拔插件系统</h3>
-            <div class="wide-columns">
-              <ul class="feature-list">
-                <li>内置 <code class="mono">Realtek RTL8851BU</code>（<code class="mono">RTBTCore</code> v2）冷启动固件加载器。</li>
-                <li>接管 WinUSB 前自动从本机 Windows DriverStore 缓存 Realtek 固件，配合 <code class="mono">bumble.drivers.rtk</code> 兼容 <code class="mono">RTL8761BU/BW</code> 等主流蓝牙棒。</li>
-              </ul>
-              <ul class="feature-list">
-                <li>支持将单文件 <code class="mono">.py</code> 插件放入 <code class="mono">%LOCALAPPDATA%\Misay\plugins\firmware\</code> 或 <code class="mono">remotes\</code>，重启即可生效，无需重打包 <code class="mono">Misay.exe</code>。</li>
-                <li>插件加载错误自动捕获隔离，不影响主程序运行；控制面板内置「一键复制 AI 硬件诊断报告」（自动隐藏 Windows 用户名）。</li>
-              </ul>
-            </div>
+            <ul class="feature-list">
+              <li>内置 <code>Realtek RTL8851BU</code>（<code>RTBTCore</code> v2）冷启动固件加载器。</li>
+              <li>接管 WinUSB 前自动从本机 Windows DriverStore 缓存 Realtek 固件，配合 <code>bumble.drivers.rtk</code> 兼容 <code>RTL8761BU/BW</code> 等主流蓝牙棒。</li>
+              <li>支持将单文件 <code>.py</code> 插件放入 <code>%LOCALAPPDATA%\Misay\plugins\firmware\</code> 或 <code>remotes\</code>，重启生效且无需重打包 <code>Misay.exe</code>。</li>
+              <li>插件加载错误自动捕获隔离，不影响主程序运行；控制面板内置「一键复制 AI 硬件诊断报告」（自动隐藏 Windows 用户名）。</li>
+            </ul>
           </article>
         </div>
       </div>
@@ -177,22 +198,26 @@
     <section id="how-it-works" class="section flow-section">
       <div class="container">
         <h2 class="section-title">工作原理</h2>
-        <p class="section-lead">小米 4S 遥控器使用私有 Realtek HID-mSBC 协议，Windows 自带蓝牙内核驱动（<code class="mono">BthLEEnum</code>）限制了对 GATT <code class="mono">0x1812</code> 语音特征值的访问，因此 Misay 通过 WinUSB 直接走 USB-HCI 接收音频与按键。</p>
+        <p class="section-lead">小米 4S 遥控器使用私有 Realtek HID-mSBC 协议，Windows 自带蓝牙内核驱动（<code>BthLEEnum</code>）限制了对 GATT <code>0x1812</code> 语音特征值的访问，因此 Misay 通过 WinUSB 直接走 USB-HCI 接收音频与按键。</p>
 
         <div class="flow-track">
-          <div class="flow-node reveal">
+          <div class="flow-node">
+            <div class="flow-step">1</div>
             <h3 class="flow-node-title">遥控器 0x1812</h3>
             <p class="flow-node-desc">Report 4 控制开麦与停流，Report 6/7/8 发送 60B H2 mSBC 音频帧，Report 1/241 发送按键。</p>
           </div>
-          <div class="flow-node reveal">
+          <div class="flow-node">
+            <div class="flow-step">2</div>
             <h3 class="flow-node-title">WinUSB 直通</h3>
             <p class="flow-node-desc">接管独立蓝牙棒的蓝牙接口，由 Google Bumble 直接建立 BLE 连接（7.5 ms 间隔，MTU 247）。</p>
           </div>
-          <div class="flow-node reveal">
+          <div class="flow-node">
+            <div class="flow-step">3</div>
             <h3 class="flow-node-title">解码与状态机</h3>
             <p class="flow-node-desc">PyAV 流式解码重采样音频，ToggleKeyMachine 处理点按开关，InputInjector 管理按键与黏滞组合键。</p>
           </div>
-          <div class="flow-node reveal">
+          <div class="flow-node">
+            <div class="flow-step">4</div>
             <h3 class="flow-node-title">虚拟麦与桌面输入</h3>
             <p class="flow-node-desc">音频输出至 VB-CABLE（CABLE Input -> Output），同时向系统发送输入法快捷键或窗口切换指令。</p>
           </div>
@@ -208,7 +233,7 @@
 
         <div class="split-grid">
           <div class="dongle-stack">
-            <article class="dongle-card reveal">
+            <article class="dongle-card">
               <div class="dongle-top">
                 <h3 class="dongle-name">Realtek RTL8851BU (0BDA:B851)</h3>
                 <span class="dongle-price">T1 实测 · 约 ¥25-49</span>
@@ -216,7 +241,7 @@
               <p class="dongle-note">常见于绿联 Wi-Fi 6 + 蓝牙 5.4 二合一适配器。已完成实机验证（133.34 fps、0 丢帧），接管蓝牙接口不影响同棒 Wi-Fi。</p>
             </article>
 
-            <article class="dongle-card reveal">
+            <article class="dongle-card">
               <div class="dongle-top">
                 <h3 class="dongle-name">Realtek RTL8761BU / BW</h3>
                 <span class="dongle-price">T1 推荐 · 约 ¥15-39</span>
@@ -224,18 +249,18 @@
               <p class="dongle-note">常见于 TP-Link UB500、ASUS BT500、绿联 CM390（瑞昱版）。Bumble 社区兼容性较好，接管前自动缓存 DriverStore 固件。</p>
             </article>
 
-            <div class="avoid-box reveal">
-              <strong>不推荐芯片：</strong>杂牌 CSR 4.0（硬件 ID <code class="mono">0A12:0001</code>）及部分 <code class="mono">ATS2851 / BR8041</code> 低价免驱棒，在原始 USB-HCI 模式下易出现重置超时或配对不稳定。
+            <div class="avoid-box">
+              <strong>不推荐芯片：</strong>杂牌 CSR 4.0（硬件 ID <code>0A12:0001</code>）及部分 <code>ATS2851 / BR8041</code> 低价免驱棒，在原始 USB-HCI 模式下易出现重置超时或配对不稳定。
             </div>
           </div>
 
-          <aside class="check-panel reveal">
+          <aside class="check-panel">
             <h3 class="card-title">如何查看蓝牙棒硬件 ID</h3>
             <ol class="check-list">
               <li>打开 <strong>设备管理器</strong>，展开「蓝牙」。</li>
               <li>右键对应的 USB 蓝牙适配器，选择 <strong>属性</strong>。</li>
               <li>切到「详细信息」选项卡，下拉选择 <strong>硬件 ID</strong>。</li>
-              <li>包含 <code class="mono">VID_0BDA</code>、<code class="mono">2357:0604</code>、<code class="mono">0B05:190E</code> 或 <code class="mono">2B89:8761</code> 即属推荐方案。</li>
+              <li>包含 <code>VID_0BDA</code>、<code>2357:0604</code>、<code>0B05:190E</code> 或 <code>2B89:8761</code> 即属推荐方案。</li>
             </ol>
             <a class="text-link" href="https://github.com/qiupo/misay/blob/main/docs/DONGLE_COMPATIBILITY.md" target="_blank" rel="noopener noreferrer">查看完整兼容性文档 →</a>
           </aside>
@@ -248,15 +273,15 @@
       <div class="container">
         <div class="ai-header">
           <h2 class="section-title">AI 辅助插件适配</h2>
-          <p class="section-lead">其他型号的蓝牙棒或遥控器可以通过单文件 <code class="mono">.py</code> 插件接入。控制面板复制的硬件诊断报告已包含远端 GitHub 仓库直链与精简版离线接口速查，搭配下列提示词发给 AI 即可。</p>
+          <p class="section-lead">其他型号的蓝牙棒或遥控器可以通过单文件 <code>.py</code> 插件接入。控制面板复制的硬件诊断报告已包含远端 GitHub 仓库直链与精简版离线接口速查，搭配下列提示词发给 AI 即可。</p>
         </div>
 
-        <div class="prompt-studio reveal">
+        <div class="prompt-studio">
           <div class="prompt-bar">
             <div class="prompt-tabs" role="group" aria-label="选择提示词场景">
               <button type="button" class="mode-btn" data-prompt-key="dongle" aria-pressed="true">适配蓝牙棒</button>
               <button type="button" class="mode-btn" data-prompt-key="remote" aria-pressed="false">适配遥控器</button>
-              <button type="button" class="mode-btn" data-prompt-key="port" aria-pressed="false">移植 macOS / Linux</button>
+              <button type="button" class="mode-btn" data-prompt-key="port" aria-pressed="false">跨平台移植</button>
             </div>
             <button type="button" id="btn-copy-prompt" class="btn btn-primary btn-sm">复制提示词</button>
           </div>
@@ -266,31 +291,38 @@
       </div>
     </section>
 
-    <!-- FAQ -->
+    <!-- FAQ (Full-width .container with 2-col alignment matching every other section) -->
     <section id="faq" class="section section-tight">
-      <div class="container faq-wrap">
-        <h2 class="section-title">常见问题</h2>
-        <div class="accordion">
-          <details>
-            <summary>为什么 Releases 中不提供编译好的 Misay-Setup.exe？</summary>
-            <p class="faq-body">安装包内置了 VB-CABLE 与 Realtek 蓝牙固件，二者分属各自权利人所有。公开仓库与 Releases 仅分发 MIT 开源代码；在本地 Windows 环境下运行 packaging/build_windows.py 可自动暂存资源并构建安装包。</p>
-          </details>
-          <details>
-            <summary>使用电脑内置蓝牙可以吗？</summary>
-            <p class="faq-body">可以，但接管内置蓝牙会停用 Windows 原生蓝牙功能，导致原有蓝牙耳机、鼠标或键盘断开连接。若平时需要使用其他蓝牙设备，建议使用独立的 USB 蓝牙棒。</p>
-          </details>
-          <details>
-            <summary>支持哪些语音输入软件？</summary>
-            <p class="faq-body">支持所有可从 Windows 默认麦克风（CABLE Output）录音的软件。内置 Win+H、微信输入法、豆包、Typeless 预设，也可录制自定义快捷键或切换为「纯虚拟麦克风」。</p>
-          </details>
-          <details>
-            <summary>配置文件、配对密钥和日志存放在哪里？</summary>
-            <p class="faq-body">统一存放在 %LOCALAPPDATA%\Misay\（包含 config.json、bonds.json、misay.log 与 plugins\），可在控制面板第 3 页点击按钮直接打开。</p>
-          </details>
-          <details>
-            <summary>如何还原被接管的蓝牙棒？</summary>
-            <p class="faq-body">打开 Misay 控制面板，在「安装向导与设备维护」中点击「恢复原厂蓝牙驱动」，即可切回 Windows 原生或厂商驱动。</p>
-          </details>
+      <div class="container">
+        <div class="faq-grid">
+          <div class="faq-aside">
+            <h2 class="section-title">常见问题</h2>
+            <p class="section-lead">关于安装包分发、内置蓝牙、输入法兼容与驱动还原的常见说明。</p>
+            <a class="text-link faq-link" href="https://github.com/qiupo/misay/issues" target="_blank" rel="noopener noreferrer">有其他问题？前往 GitHub Issues →</a>
+          </div>
+
+          <div class="accordion">
+            <details>
+              <summary>为什么 Releases 中不提供编译好的 Misay-Setup.exe？</summary>
+              <p class="faq-body">安装包内置了 VB-CABLE 与 Realtek 蓝牙固件，二者分属各自权利人所有。公开仓库与 Releases 仅分发 MIT 开源代码；在本地 Windows 环境下运行 packaging/build_windows.py 可自动暂存资源并构建安装包。</p>
+            </details>
+            <details>
+              <summary>使用电脑内置蓝牙可以吗？</summary>
+              <p class="faq-body">可以，但接管内置蓝牙会停用 Windows 原生蓝牙功能，导致原有蓝牙耳机、鼠标或键盘断开连接。若平时需要使用其他蓝牙设备，建议使用独立的 USB 蓝牙棒。</p>
+            </details>
+            <details>
+              <summary>支持哪些语音输入软件？</summary>
+              <p class="faq-body">支持所有可从 Windows 默认麦克风（CABLE Output）录音的软件。内置 Win+H、微信输入法、豆包、Typeless 预设，也可录制自定义快捷键或切换为「纯虚拟麦克风」。</p>
+            </details>
+            <details>
+              <summary>配置文件、配对密钥和日志存放在哪里？</summary>
+              <p class="faq-body">统一存放在 %LOCALAPPDATA%\Misay\（包含 config.json、bonds.json、misay.log 与 plugins\），可在控制面板第 3 页点击按钮直接打开。</p>
+            </details>
+            <details>
+              <summary>如何还原被接管的蓝牙棒？</summary>
+              <p class="faq-body">打开 Misay 控制面板，在「安装向导与设备维护」中点击「恢复原厂蓝牙驱动」，即可切回 Windows 原生或厂商驱动。</p>
+            </details>
+          </div>
         </div>
       </div>
     </section>

@@ -127,28 +127,4 @@
       }
     });
   }
-
-  // IntersectionObserver fallback only where CSS view-timeline is unsupported
-  if (
-    typeof CSS !== "undefined" &&
-    !CSS.supports("(animation-timeline: view()) and (animation-range: entry)") &&
-    window.matchMedia("(prefers-reduced-motion: no-preference)").matches
-  ) {
-    const items = Array.from(document.querySelectorAll(".reveal"));
-    if (items.length && "IntersectionObserver" in window) {
-      items.forEach((el) => el.classList.add("is-fallback-hidden"));
-      const observer = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (entry.isIntersecting) {
-              entry.target.classList.add("is-fallback-visible");
-              observer.unobserve(entry.target);
-            }
-          }
-        },
-        { threshold: 0.12 }
-      );
-      items.forEach((el) => observer.observe(el));
-    }
-  }
 })();
