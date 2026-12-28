@@ -3,7 +3,7 @@
 Welcome, AI agent! Read this file FIRST before modifying Misay or writing a hardware adaptation plugin.
 
 ## What This Project Does
-Misay bridges an idle **Xiaomi TV 4S Bluetooth voice remote (`2717:32B8`, Realtek Bee)** into a Windows SayAll-style wireless microphone (`VB-CABLE` virtual mic `CABLE Input -> CABLE Output`) plus customizable 12-button shortcut controller with a local web UI (`127.0.0.1` + Edge `--app`).
+Misay bridges an idle **Xiaomi TV 4S Bluetooth voice remote (`2717:32B8`, Realtek Bee)** into a Windows wireless microphone (`VB-CABLE` virtual mic `CABLE Input -> CABLE Output`) plus customizable 12-button shortcut controller with a local web UI (`127.0.0.1` + Edge `--app`).
 
 ## Hard Safety Rules (NEVER VIOLATE)
 1. **NEVER modify network interfaces**: Never bind WinUSB to `MI_02` (Wi-Fi), `Class == Net`, Wi-Fi/WLAN, or Ethernet adapters. `misay/winusb_manager.py` enforces this — keep it intact.

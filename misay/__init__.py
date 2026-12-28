@@ -1,4 +1,4 @@
-"""misay — Xiaomi TV 4S Bluetooth remote SayAll-style bridge for Windows."""
+"""misay — Xiaomi TV 4S Bluetooth remote wireless microphone & shortcut bridge for Windows."""
 
 from __future__ import annotations
 

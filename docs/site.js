@@ -1,16 +1,16 @@
 (() => {
   const MIC_MODE_COPY = {
     hold: {
-      title: "按住说话，松手停流（默认省电）",
-      desc: "像对讲机一样扣住语音键开口，松开后自动带一小段尾音缓冲再停流，避免吞掉最后一个字。",
+      title: "长按说话（默认）",
+      desc: "按住语音键开麦收音，松手后保留一段尾音缓冲再停止传流，耗电最低。",
     },
     toggle: {
-      title: "点一下一直收音，再点一下立刻结束",
-      desc: "内置 ToggleKeyMachine 状态机，专门适配小米 4S 固件在持续收音时只发 rid=5:00 的怪脾气，手指不用一直死按着。",
+      title: "点按开关（免长按）",
+      desc: "点一下语音键持续收音，再点一下停止。内置 ToggleKeyMachine 状态机，处理小米 4S 固件在持续收音时只发送 rid=5:00 的行为。",
     },
     always_on: {
-      title: "连上就保持常开，随时直接张嘴说话",
-      desc: "麦克风持续往 CABLE Input 推送 48 kHz 音频，适合把遥控器搁在键盘边随手就聊，耗电略高一点。",
+      title: "常开麦克风",
+      desc: "连接遥控器后保持向 CABLE Input 持续输入音频，不按键也可以直接说话，耗电相对更高。",
     },
   };
 
@@ -117,13 +117,13 @@
           document.execCommand("copy");
           ta.remove();
         }
-        copyBtn.textContent = "已复制提示词";
-        if (copyStatus) copyStatus.textContent = "已复制到剪贴板，连同诊断报告一起发给你的 AI 即可。";
+        copyBtn.textContent = "已复制";
+        if (copyStatus) copyStatus.textContent = "已复制到剪贴板，与硬件诊断报告一起粘贴给 AI 即可。";
         setTimeout(() => {
-          copyBtn.textContent = "复制这段提示词";
-        }, 2200);
+          copyBtn.textContent = "复制提示词";
+        }, 2000);
       } catch {
-        if (copyStatus) copyStatus.textContent = "复制失败，请手动选中上方文本框内容复制。";
+        if (copyStatus) copyStatus.textContent = "复制失败，请手动选中上方内容复制。";
       }
     });
   }

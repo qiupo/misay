@@ -122,7 +122,7 @@ def install_autostart() -> None:
     xml = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Misay Xiaomi 4S Bluetooth Remote SayAll-style voice bridge</Description>
+    <Description>Misay Xiaomi 4S Bluetooth Remote wireless microphone and shortcut bridge</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
