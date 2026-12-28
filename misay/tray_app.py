@@ -160,6 +160,8 @@ class MisayTrayApp:
 
         def _apply():
             try:
+                if not self.config.enable_key_mapping and hasattr(self.ble_bridge, "input_injector"):
+                    self.ble_bridge.input_injector.release_all_held()
                 save_config(self.config)
                 self.logger.info("Toggled enable_key_mapping -> %s", self.config.enable_key_mapping)
                 if self._on_config_changed:

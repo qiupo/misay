@@ -158,6 +158,7 @@
             <ul class="feature-list">
               <li>左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与键盘录制（录制期间自动暂停桌面按键注入）。</li>
               <li>支持一键恢复默认映射或单独禁用按键（电源键默认禁用）。</li>
+              <li>按动作自适应长按行为：方向键、翻页、退格、音量、撤销与窗口切换支持长按连发；确认、返回、静音、播放暂停与关闭标签单次触发防误触；空格长按保持按下状态。</li>
               <li>内置 4 种窗口切换动作：</li>
             </ul>
             <div class="chip-list">
@@ -171,10 +172,10 @@
 
           <!-- Row 3: 2 Equal Cards -->
           <article class="feature-card">
-            <h3 class="card-title">安装向导、系统托盘与安全机制</h3>
+            <h3 class="card-title">独立窗口、安装向导与安全机制</h3>
             <ul class="feature-list">
-              <li>内置本地 Web 控制面板（仅监听 <code>127.0.0.1</code> + 随机 Token 鉴权），配合系统托盘菜单与开机自启。</li>
-              <li>3 步引导向导：静默安装 VB-CABLE 虚拟麦、接管独立 USB 蓝牙棒（WinUSB）、配对连接遥控器。</li>
+              <li>使用系统自带 Edge WebView2（<code>pywebview</code>）独立桌面窗口与专属任务栏图标（缺少 WebView2 时自动回退 Edge <code>--app</code>），后端仅监听 <code>127.0.0.1</code> + 随机 Token 鉴权。</li>
+              <li>3 步引导向导：首次一键从 VB-Audio 官方源下载并静默安装 VB-CABLE 虚拟麦、接管独立 USB 蓝牙棒（WinUSB）、配对遥控器。</li>
               <li>代码层硬性屏蔽 Wi-Fi（如 <code>MI_02</code>）与有线网卡，只允许接管蓝牙接口。</li>
               <li>安装 VB-CABLE 后立即校验并恢复原本的 Windows 默认外放扬声器，避免声音被切到 <code>CABLE Input</code>。</li>
               <li>所有子进程隐藏控制台窗口执行，避免唤醒时闪黑框；支持随时一键恢复原厂蓝牙驱动。</li>
@@ -182,10 +183,10 @@
           </article>
 
           <article class="feature-card">
-            <h3 class="card-title">多蓝牙棒兼容与热插拔插件系统</h3>
+            <h3 class="card-title">运行期固件引入与热插拔插件系统</h3>
             <ul class="feature-list">
-              <li>内置 <code>Realtek RTL8851BU</code>（<code>RTBTCore</code> v2）冷启动固件加载器。</li>
-              <li>接管 WinUSB 前自动从本机 Windows DriverStore 缓存 Realtek 固件，配合 <code>bumble.drivers.rtk</code> 兼容 <code>RTL8761BU/BW</code> 等主流蓝牙棒。</li>
+              <li>安装包不包含任何第三方闭源固件或驱动；接管前自动从本机 Windows DriverStore 提取固件，缺失时自动从 <code>linux-firmware</code> 按需拉取，也支持控制面板手动导入 <code>.dat/.bin</code>。</li>
+              <li>内置 <code>Realtek RTL8851BU</code>（<code>RTBTCore</code> v2）冷启动固件加载器，配合 <code>bumble.drivers.rtk</code> 兼容 <code>RTL8761BU/BW</code> 等主流蓝牙棒。</li>
               <li>支持将单文件 <code>.py</code> 插件放入 <code>%LOCALAPPDATA%\Misay\plugins\firmware\</code> 或 <code>remotes\</code>，重启生效且无需重打包 <code>Misay.exe</code>。</li>
               <li>插件加载错误自动捕获隔离，不影响主程序运行；控制面板内置「一键复制 AI 硬件诊断报告」（自动隐藏 Windows 用户名）。</li>
             </ul>
@@ -303,8 +304,8 @@
 
           <div class="accordion">
             <details>
-              <summary>为什么 Releases 中不提供编译好的 Misay-Setup.exe？</summary>
-              <p class="faq-body">安装包内置了 VB-CABLE 与 Realtek 蓝牙固件，二者分属各自权利人所有。公开仓库与 Releases 仅分发 MIT 开源代码；在本地 Windows 环境下运行 packaging/build_windows.py 可自动暂存资源并构建安装包。</p>
+              <summary>GitHub Releases 中的 Misay-Setup.exe 包含第三方闭源驱动或固件吗？</summary>
+              <p class="faq-body">不包含。安装包由 GitHub Actions 自动构建并通过干净包校验，不含任何 VB-CABLE 或 Realtek 固件二进制。首次使用时会在本机自动从 VB-Audio 官方源下载 VB-CABLE，并按「Windows DriverStore 自动提取 → linux-firmware 在线拉取 → 控制面板手动导入」获取蓝牙冷启动固件。</p>
             </details>
             <details>
               <summary>使用电脑内置蓝牙可以吗？</summary>

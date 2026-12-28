@@ -284,7 +284,6 @@ def main(argv=None) -> int:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    ensure_libusb_dll()
 
     parser = argparse.ArgumentParser(description=f"Misay Xiaomi 4S Bluetooth Remote Bridge v{__version__}")
     parser.add_argument("--tray", action="store_true", help="Run Windows system tray + control panel")
@@ -299,7 +298,17 @@ def main(argv=None) -> int:
     parser.add_argument("--autostart-status", action="store_true", help="Print autostart Scheduled Task status")
     parser.add_argument("--diagnose", action="store_true", help="Print privacy-safe AI diagnostic Markdown report")
     parser.add_argument("--diagnose-out", type=str, default="", help="Write diagnostic Markdown report to file")
+    parser.add_argument("--ui", type=str, default="", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    if args.ui:
+        from misay.ui_window import run_ui_window
+
+        return run_ui_window(args.ui)
+
+    from misay.ui_window import set_windows_app_user_model_id
+
+    set_windows_app_user_model_id()
 
     if args.autostart_status:
         print("ENABLED" if autostart_status() else "DISABLED")
@@ -312,6 +321,8 @@ def main(argv=None) -> int:
         remove_autostart()
         print("AUTOSTART_REMOVED")
         return 0
+
+    ensure_libusb_dll()
 
     console_mode = args.headless or args.test_loopback or args.diagnose or bool(args.diagnose_out) or (args.inspect_keys is not None)
     migrated = migrate_legacy_data_dir()

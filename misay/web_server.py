@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import mimetypes
@@ -13,16 +14,17 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from misay import REPO_URL, __version__, audio_policy, vbcable_manager, winusb_manager
+from misay import REPO_URL, __version__, audio_policy, ui_window, vbcable_manager, winusb_manager
 from misay.config import DEFAULT_BUTTON_MAPPINGS, MIC_MODES, VOICE_PRESETS, MisayConfig, save_config
+from misay.input_injector import describe_button_mappings_behavior
 from misay.paths import (
     get_config_path,
     get_data_dir,
+    get_firmware_cache_dir,
     get_icon_path,
     get_log_path,
     get_runtime_path,
@@ -30,7 +32,13 @@ from misay.paths import (
     resource_path,
 )
 from misay.plugins.loader import describe_plugins
-from misay.proc_utils import popen_hidden
+from misay.rtk_v2_firmware import (
+    MAX_FIRMWARE_BYTES,
+    ensure_rtk_firmware_files,
+    find_cached_rtl8851b_firmware,
+    get_firmware_cache_status,
+    save_rtk_firmware_bytes,
+)
 
 
 def ping_existing_instance(timeout: float = 0.8) -> Optional[str]:
@@ -58,36 +66,15 @@ def ping_existing_instance(timeout: float = 0.8) -> Optional[str]:
 
 
 def open_app_window(url: str, logger: Optional[logging.Logger] = None) -> None:
-    """Open URL in a chromeless Edge/Chrome app window (fallback to default browser)."""
+    """Open URL in native Edge WebView2 window (Misay icon), falling back to browser app window."""
     log = logger or logging.getLogger("misay.web")
     if sys.platform == "win32":
-        profile_dir = get_data_dir() / "WebUIProfile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        candidates = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
-        for exe in candidates:
-            if os.path.exists(exe):
-                try:
-                    popen_hidden(
-                        [
-                            exe,
-                            f"--app={url}",
-                            f"--user-data-dir={profile_dir}",
-                            "--window-size=1100,800",
-                            "--disable-features=Translate",
-                        ],
-                        stdout=open(os.devnull, "wb"),
-                        stderr=open(os.devnull, "wb"),
-                    )
-                    log.info("Opened app window via %s", exe)
-                    return
-                except Exception as exc:
-                    log.warning("Failed launching %s: %r", exe, exc)
-    webbrowser.open(url)
+        if ui_window.focus_existing_ui_window():
+            log.info("Focused existing native control panel window")
+            return
+        if ui_window.can_use_native_ui() and ui_window.launch_ui_subprocess(url, logger=log):
+            return
+    ui_window.open_browser_app_window(url, logger=log)
 
 
 class ControlPanelServer:
@@ -141,6 +128,7 @@ class ControlPanelServer:
 
     def stop(self) -> None:
         self._stop_evt.set()
+        ui_window.close_existing_ui_window()
         with self._sse_lock:
             for q in list(self._sse_clients):
                 try:
@@ -231,6 +219,7 @@ class ControlPanelServer:
                 "setup_completed": self.config.setup_completed,
                 "button_mappings": self.config.button_mappings,
             },
+            "button_hold_behaviors": describe_button_mappings_behavior(self.config.button_mappings),
             "active_preset": self.config.get_active_voice_preset(),
         }
 
@@ -247,6 +236,7 @@ class ControlPanelServer:
         data["plugins"] = describe_plugins()
         data["vbcable"] = self._cached_vbcable
         data["dongles"] = self._cached_dongles
+        data["firmware"] = get_firmware_cache_status()
         data["data_dir"] = str(get_data_dir())
         data["config_path"] = str(get_config_path())
         data["log_path"] = str(get_log_path())
@@ -305,7 +295,7 @@ class ControlPanelServer:
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 if length <= 0:
                     return {}
-                raw = self.rfile.read(min(length, 1024 * 1024))
+                raw = self.rfile.read(min(length, 3 * 1024 * 1024))
                 data = json.loads(raw.decode("utf-8"))
                 return data if isinstance(data, dict) else {}
 
@@ -477,6 +467,8 @@ class ControlPanelServer:
                         srv.config.voice_tail_ms = None if val is None else max(0, min(2000, int(val)))
                     if "enable_key_mapping" in body:
                         srv.config.enable_key_mapping = bool(body["enable_key_mapping"])
+                        if not srv.config.enable_key_mapping:
+                            srv.input_injector.release_all_held()
                     if "log_raw_keys" in body:
                         srv.config.log_raw_keys = bool(body["log_raw_keys"])
                     if "setup_completed" in body:
@@ -508,7 +500,14 @@ class ControlPanelServer:
                         return
                     save_config(srv.config)
                     srv.broadcast_state()
-                    self._send_json(200, {"ok": True, "button_mappings": srv.config.button_mappings})
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "button_mappings": srv.config.button_mappings,
+                            "button_hold_behaviors": describe_button_mappings_behavior(srv.config.button_mappings),
+                        },
+                    )
                     return
 
                 if path == "/api/recording-keys":
@@ -574,6 +573,104 @@ class ControlPanelServer:
                 if path == "/api/setup/dongles":
                     srv._cached_dongles = winusb_manager.list_bluetooth_usb_dongles()
                     self._send_json(200, {"ok": True, "dongles": srv._cached_dongles})
+                    return
+
+                if path == "/api/setup/firmware-fetch":
+                    if not srv._setup_busy.acquire(blocking=False):
+                        self._send_json(409, {"ok": False, "error": "另一项驱动操作正在进行中"})
+                        return
+                    target_spec = body.get("target") if isinstance(body.get("target"), dict) else {}
+
+                    def _worker():
+                        try:
+                            cache_dir = get_firmware_cache_dir()
+                            targets = []
+                            if target_spec.get("vid") and target_spec.get("pid"):
+                                targets.append((str(target_spec["vid"]), str(target_spec["pid"])))
+                            else:
+                                for d in srv._cached_dongles or []:
+                                    if str(d.get("vid", "")).upper() == "0BDA" and d.get("pid"):
+                                        targets.append((str(d["vid"]), str(d["pid"])))
+                            if not targets:
+                                targets.append(("0BDA", "B851"))
+
+                            results = []
+                            any_ok = False
+                            for vid, pid in dict.fromkeys((v.upper(), p.upper()) for v, p in targets):
+                                srv.broadcast(
+                                    "setup_progress",
+                                    {"step": "firmware", "message": f"正在检查并获取固件 ({vid}:{pid})..."},
+                                )
+                                res = ensure_rtk_firmware_files(
+                                    cache_dir,
+                                    vid=vid,
+                                    pid=pid,
+                                    progress_cb=lambda m: srv.broadcast(
+                                        "setup_progress", {"step": "firmware", "message": m}
+                                    ),
+                                    logger=srv.logger,
+                                    allow_download=True,
+                                )
+                                results.append(res)
+                                if res.get("ok"):
+                                    any_ok = True
+
+                            fw_8851 = find_cached_rtl8851b_firmware(cache_dir)
+                            if fw_8851 is not None:
+                                srv.config.firmware_path = str(fw_8851)
+                                save_config(srv.config)
+
+                            status = get_firmware_cache_status(cache_dir)
+                            err_msg = "" if any_ok else (results[-1].get("error") if results else "未获取到固件")
+                            srv.broadcast(
+                                "setup_progress",
+                                {
+                                    "step": "firmware",
+                                    "done": True,
+                                    "result": {"ok": any_ok, "error": err_msg, "firmware": status},
+                                },
+                            )
+                            srv.broadcast_state()
+                        except Exception as exc:
+                            srv.logger.exception("Firmware fetch failed: %r", exc)
+                            srv.broadcast(
+                                "setup_progress",
+                                {"step": "firmware", "done": True, "result": {"ok": False, "error": str(exc)}},
+                            )
+                        finally:
+                            srv._setup_busy.release()
+
+                    threading.Thread(target=_worker, name="misay-firmware-fetch", daemon=True).start()
+                    self._send_json(202, {"ok": True, "started": True})
+                    return
+
+                if path == "/api/setup/firmware-import":
+                    filename = str(body.get("filename", "")).strip()
+                    content_b64 = str(body.get("content_b64", "")).strip()
+                    if not filename or not content_b64:
+                        self._send_json(400, {"ok": False, "error": "缺少文件名或文件内容"})
+                        return
+                    try:
+                        raw_bytes = base64.b64decode(content_b64, validate=True)
+                    except Exception:
+                        self._send_json(400, {"ok": False, "error": "文件内容 Base64 解码失败"})
+                        return
+                    if len(raw_bytes) > MAX_FIRMWARE_BYTES:
+                        self._send_json(400, {"ok": False, "error": "固件文件超过 2 MB 上限"})
+                        return
+                    cache_dir = get_firmware_cache_dir()
+                    try:
+                        saved = save_rtk_firmware_bytes(filename, raw_bytes, cache_dir)
+                    except ValueError as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
+                    fw_8851 = find_cached_rtl8851b_firmware(cache_dir)
+                    if fw_8851 is not None:
+                        srv.config.firmware_path = str(fw_8851)
+                        save_config(srv.config)
+                    status = get_firmware_cache_status(cache_dir)
+                    srv.broadcast_state()
+                    self._send_json(200, {"ok": True, "saved": saved, "firmware": status})
                     return
 
                 if path == "/api/setup/vbcable-install":

@@ -573,6 +573,26 @@ class BleRemoteBridge:
             }
             pending_20b = {}
             prev_tokens_by_group = {}
+            key_queue: asyncio.Queue = asyncio.Queue()
+
+            async def _key_dispatch_loop() -> None:
+                while True:
+                    kind, tok, mappings_snap = await key_queue.get()
+                    try:
+                        if kind == "down":
+                            await asyncio.to_thread(
+                                self.input_injector.on_button_press, tok, mappings_snap
+                            )
+                        else:
+                            await asyncio.to_thread(
+                                self.input_injector.on_button_release, tok
+                            )
+                    except Exception as exc:
+                        self.logger.warning("Key dispatch err (%s %s): %r", kind, tok, exc)
+                    finally:
+                        key_queue.task_done()
+
+            key_dispatch_task = asyncio.create_task(_key_dispatch_loop())
 
             async def write_report4(enable: bool, reason: str) -> None:
                 if report4_char is None:
@@ -852,19 +872,13 @@ class BleRemoteBridge:
                             self._set_state(last_key_event=f"down:{tok}")
                             self._emit_raw_key(tok, True, raw.hex(" "))
                             if not self.inspect_keys and self.config.enable_key_mapping:
-                                asyncio.create_task(
-                                    asyncio.to_thread(
-                                        self.input_injector.on_button_press,
-                                        tok,
-                                        self.config.button_mappings,
-                                    )
-                                )
+                                key_queue.put_nowait(("down", tok, dict(self.config.button_mappings)))
                         for tok in sorted(released):
                             if self.config.log_raw_keys or self.inspect_keys:
                                 self.logger.info("KEY_UP   %s", tok)
                             self._emit_raw_key(tok, False, "")
-                            if not self.inspect_keys and self.config.enable_key_mapping:
-                                self.input_injector.on_button_release(tok)
+                            if not self.inspect_keys:
+                                key_queue.put_nowait(("up", tok, None))
                         return
 
                     # Log unexpected reports only in inspect mode
@@ -954,6 +968,12 @@ class BleRemoteBridge:
                 voice_state["always_on"] = False
                 voice_state["always_on_hotkey"] = False
         finally:
+            if "key_dispatch_task" in locals():
+                key_dispatch_task.cancel()
+                try:
+                    await key_dispatch_task
+                except asyncio.CancelledError:
+                    pass
             self.input_injector.release_all_held()
             if not disconnected_event.is_set():
                 try:

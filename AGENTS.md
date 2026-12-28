@@ -3,14 +3,15 @@
 Welcome, AI agent! Read this file FIRST before modifying Misay or writing a hardware adaptation plugin.
 
 ## What This Project Does
-Misay bridges an idle **Xiaomi TV 4S Bluetooth voice remote (`2717:32B8`, Realtek Bee)** into a Windows wireless microphone (`VB-CABLE` virtual mic `CABLE Input -> CABLE Output`) plus customizable 12-button shortcut controller with a local web UI (`127.0.0.1` + Edge `--app`).
+Misay bridges an idle **Xiaomi TV 4S Bluetooth voice remote (`2717:32B8`, Realtek Bee)** into a Windows wireless microphone (`VB-CABLE` virtual mic `CABLE Input -> CABLE Output`) plus customizable 12-button shortcut controller with a native Edge WebView2 (`pywebview`) control panel (`127.0.0.1` authenticated backend, Edge `--app` fallback).
 
 ## Hard Safety Rules (NEVER VIOLATE)
 1. **NEVER modify network interfaces**: Never bind WinUSB to `MI_02` (Wi-Fi), `Class == Net`, Wi-Fi/WLAN, or Ethernet adapters. `misay/winusb_manager.py` enforces this — keep it intact.
 2. **NEVER hijack default speakers**: After installing VB-CABLE, immediately verify default Render endpoint is NOT `CABLE Input` and restore the user's original speakers via `audio_policy.set_default_endpoint`.
 3. **NEVER flash CMD windows**: Always spawn subprocesses via `misay/proc_utils.py` (`run_hidden`, `check_output_hidden`, `popen_hidden`), which sets `CREATE_NO_WINDOW` and `stdin=DEVNULL`.
 4. **NEVER read Windows `BTHPORT\Parameters\Keys`**: Misay maintains its own BLE bonds in `%LOCALAPPDATA%\Misay\bonds.json`.
-5. **NEVER commit proprietary/large binaries**: `*.dat`, `*.zip`, `*.exe`, `*.ico`, `build/`, `dist/`, `resources/`, `scratch/` are gitignored.
+5. **NEVER commit or bundle proprietary/large binaries**: `*.dat`, `*.zip`, `*.exe`, `*.ico`, `build/`, `dist/`, `resources/`, `scratch/` are gitignored. Releases are clean (zero bundled VB-CABLE or Realtek firmware blobs; acquired at runtime via DriverStore → `linux-firmware` → manual import, and VB-CABLE official download). `packaging/build_windows.py:verify_clean_dist()` enforces this.
+6. **Native UI (`pywebview>=6.0,<7.0` + `pythonnet>=3.0.5`)**: Runs inside an isolated `--ui <url>` subprocess with its own `misay-ui.log` (never share `misay.log` across processes on Windows) and `private_mode=False` + `storage_path=%LOCALAPPDATA%\Misay\WebView2Profile`. PyInstaller spec collects `webview`, `pythonnet`, and `clr_loader` on Windows (pin `pythonnet>=3.0.5` for Python 3.13).
 
 ## Proven Dead Ends (Do NOT Retry)
 - **Windows native BLE stack (`hidbthle.inf` / `bthleenum.inf` / WinRT)**: `BthLEEnum` kernel bus driver hard-blocks UUID `0x1812` (`ERROR_ACCESS_DENIED` even after rebinding to `AttGenericService`). Voice MUST go over direct USB-HCI (`WinUSB` + Google Bumble).
@@ -43,7 +44,9 @@ See `docs/AI_ADAPTATION_GUIDE.md` for full examples, templates (`_template.py`),
 - `misay/audio_bridge.py`: PyAV mSBC streaming decoder + resampler + live VU meter + `VirtualMicBridge`.
 - `misay/winusb_manager.py` / `misay/vbcable_manager.py` / `misay/audio_policy.py`: Driver & audio policy layer.
 - `misay/web_server.py` + `misay/web_ui/`: Localhost authenticated HTTP/SSE control panel.
-- `packaging/`: `generate_icon.py`, `misay.spec`, `misay_installer.iss`, `build_windows.py`.
+- `misay/ui_window.py` + `misay/icon_assets.py`: Native Edge WebView2 (`pywebview`) `--ui` subprocess window with Misay taskbar/titlebar icon (and Edge `--app` fallback), plus shared Pillow `.ico` renderer.
+- `packaging/`: `generate_icon.py`, `misay.spec`, `misay_installer.iss`, `build_windows.py` (clean builds verified against proprietary blobs).
+- `.github/workflows/release.yml`: Automated `windows-latest` CI build & GitHub Release publisher (`v*` tags).
 
 ## Test & Build Commands
 ```powershell

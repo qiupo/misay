@@ -221,7 +221,7 @@
                   <tbody id="mapping-tbody"></tbody>
                 </table>
               </div>
-              <p class="muted-text small-note">提示：录制快捷键期间会自动暂停桌面按键注入，避免冲突；按 Esc 可取消录制，点「禁用」可清空该键动作。选择「智能连按 Alt+Tab」后，连续点按该键或用方向键即可切换多个程序（按 OK 确认切入、按返回取消、停按约 1.4 秒自动松开 Alt）。</p>
+              <p class="muted-text small-note">提示：系统会自动为每个动作匹配长按行为——方向键、翻页、退格、音量、撤销与窗口切换（Alt+Tab / Ctrl+Tab）支持长按连续滚动/调节/连切；确认、返回、静音、播放暂停与关闭标签等自动单次防误触；空格长按保持按下状态（兼容视频长按倍速）。悬停快捷键旁标签可查看详情。选择「智能连按 / 长按多选 (Alt+Tab)」后，连按或长按均可连续切窗口，松手保留约 1.4 秒供方向键微调或 OK 确认。</p>
             </div>
           </div>
         </div>
@@ -237,13 +237,13 @@
                 <div class="step-num">1</div>
                 <div class="wizard-title-wrap">
                   <h2>虚拟麦克风驱动（VB-CABLE）</h2>
-                  <p class="muted-text">安装包已内置驱动，点击即可静默安装；自动保护你的默认外放音箱。</p>
+                  <p class="muted-text">首次点击将自动从 VB-Audio 官方源下载并静默安装；自动保护你的默认外放音箱。</p>
                 </div>
                 <span id="wiz-vb-badge" class="badge badge-pending">检测中</span>
               </div>
               <div id="wiz-vb-details" class="wizard-meta"></div>
               <div class="button-row">
-                <button type="button" id="btn-install-vbcable" class="btn btn-primary">一键安装内置 VB-CABLE</button>
+                <button type="button" id="btn-install-vbcable" class="btn btn-primary">一键下载并安装 VB-CABLE</button>
                 <button type="button" id="btn-wiz-set-mic" class="btn btn-secondary">将 CABLE Output 设为默认麦</button>
               </div>
             </div>
@@ -262,6 +262,14 @@
               <div class="button-row">
                 <button type="button" id="btn-refresh-dongles" class="btn btn-secondary">刷新蓝牙设备</button>
                 <button type="button" id="btn-restore-bt" class="btn btn-danger-outline">恢复原厂蓝牙驱动</button>
+              </div>
+              <div class="firmware-row">
+                <div id="wiz-fw-details" class="wizard-meta">蓝牙冷启动固件：检测中…</div>
+                <div class="button-row">
+                  <button type="button" id="btn-fetch-firmware" class="btn btn-secondary btn-sm">自动获取固件</button>
+                  <button type="button" id="btn-import-firmware" class="btn btn-secondary btn-sm">手动导入固件</button>
+                  <input type="file" id="input-firmware-file" accept=".dat,.bin" hidden>
+                </div>
               </div>
             </div>
 

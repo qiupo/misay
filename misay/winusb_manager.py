@@ -404,14 +404,20 @@ def takeover_dongle(instance_id: str, progress_cb=None) -> Dict:
     inst = target["instance_id"]
     guid = interface_guid_for(inst)
 
-    # Cache any Realtek DriverStore firmware blobs BEFORE replacing the OEM BT driver.
+    # Cache/fetch Realtek firmware blobs BEFORE replacing the OEM BT driver (best-effort).
     try:
-        from misay.paths import get_data_dir
-        from misay.rtk_v2_firmware import harvest_driverstore_rtk_firmwares
+        from misay.paths import get_firmware_cache_dir
+        from misay.rtk_v2_firmware import ensure_rtk_firmware_files
 
-        cached = harvest_driverstore_rtk_firmwares(get_data_dir() / "firmware" / "rtk")
-        if cached:
-            log(f"已从系统驱动库缓存固件: {len(cached)} 个文件")
+        fw_res = ensure_rtk_firmware_files(
+            get_firmware_cache_dir(),
+            vid=target["vid"],
+            pid=target["pid"],
+            progress_cb=log,
+            allow_download=True,
+        )
+        if not fw_res.get("ok") and target["vid"].upper() == "0BDA":
+            log(f"固件提示：{fw_res.get('error') or '可在控制面板手动导入固件'}")
     except Exception:
         pass
 

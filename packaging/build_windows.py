@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Build self-contained Misay.exe (PyInstaller) and Misay-Setup-<version>.exe (Inno Setup 7)."""
+"""Build clean Misay.exe (PyInstaller) and Misay-Setup-<version>.exe (Inno Setup 7).
+
+No proprietary third-party binaries (VB-CABLE or Realtek firmware blobs) are staged
+or bundled into the installer; they are acquired cleanly on the user's machine at runtime.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -21,43 +26,37 @@ DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
 
 INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
-VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip"
+INNO_ZH_CN_URL = "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl"
 
 
 def stage_resources() -> None:
+    """Generate Misay's own icon only (no third-party firmware or drivers bundled)."""
     RES_DIR.mkdir(parents=True, exist_ok=True)
-
-    # 1. Stage VB-CABLE offline bundle
-    vb_dst = RES_DIR / "VBCABLE_Driver_Pack45.zip"
-    if not vb_dst.exists() or vb_dst.stat().st_size < 100_000:
-        legacy_vb = Path(r"C:\misay\setup\VBCABLE_Driver_Pack45.zip")
-        if legacy_vb.exists() and legacy_vb.stat().st_size > 100_000:
-            shutil.copy2(legacy_vb, vb_dst)
-            print(f"Staged VB-CABLE from {legacy_vb} -> {vb_dst}")
-        else:
-            print(f"Downloading VB-CABLE from {VBCABLE_URL} ...")
-            req = urllib.request.Request(VBCABLE_URL, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=60) as resp, open(vb_dst, "wb") as f:
-                f.write(resp.read())
-    print(f"Resource VB-CABLE: {vb_dst} ({vb_dst.stat().st_size:,} bytes)")
-
-    # 2. Stage RTL8851B firmware blob
-    fw_dst = RES_DIR / "rtl8851b_bt_fw_rom_patch.dat"
-    if not fw_dst.exists() or fw_dst.stat().st_size < 10_000:
-        candidates = [
-            Path(r"C:\misay\firmware\rtl8851b_bt_fw_rom_patch.dat"),
-            Path(
-                r"C:\Windows\System32\DriverStore\FileRepository\rtkfilter.inf_amd64_37a34353cb40967d\rtl8851b_bt_fw_rom_patch.dat"
-            ),
-        ]
-        src = next((p for p in candidates if p.exists()), None)
-        if src is None:
-            raise FileNotFoundError("Could not find rtl8851b_bt_fw_rom_patch.dat to bundle!")
-        shutil.copy2(src, fw_dst)
-    print(f"Resource Firmware: {fw_dst} ({fw_dst.stat().st_size:,} bytes)")
-
-    # 3. Generate multi-res icon
     subprocess.check_call([sys.executable, str(ROOT / "packaging" / "generate_icon.py")])
+
+
+def verify_clean_dist(dist_app_dir: Path, check_webview_bins: bool = True) -> None:
+    """Fail the build if proprietary blobs leak in or required WebView2 DLLs are missing."""
+    forbidden = []
+    for p in dist_app_dir.rglob("*"):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if low.endswith(".dat") or ("vbcable" in low and low.endswith(".zip")):
+            forbidden.append(str(p.relative_to(dist_app_dir)))
+    if forbidden:
+        raise RuntimeError(f"Proprietary binary leaked into dist: {forbidden}")
+
+    if check_webview_bins and sys.platform == "win32":
+        try:
+            import webview  # noqa: F401
+        except ImportError:
+            return
+        names = {p.name.lower() for p in dist_app_dir.rglob("*") if p.is_file()}
+        required = ("webview2loader.dll", "python.runtime.dll")
+        missing = [r for r in required if r not in names]
+        if missing:
+            raise RuntimeError(f"Missing required pywebview runtime binaries in dist: {missing}")
 
 
 def ensure_pyinstaller() -> None:
@@ -86,6 +85,26 @@ def find_iscc() -> Path | None:
         Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
     ]
     return next((p for p in candidates if p.exists()), None)
+
+
+def resolve_inno_lang_file(iscc: Path) -> str:
+    """Use bundled ChineseSimplified.isl, or download it into build/, or fall back to Default.isl."""
+    builtin_isl = iscc.parent / "Languages" / "ChineseSimplified.isl"
+    if builtin_isl.exists():
+        return r"compiler:Languages\ChineseSimplified.isl"
+
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    cached_isl = BUILD_DIR / "ChineseSimplified.isl"
+    if not cached_isl.exists() or cached_isl.stat().st_size < 1000:
+        try:
+            print(f"Downloading ChineseSimplified.isl from {INNO_ZH_CN_URL} ...")
+            req = urllib.request.Request(INNO_ZH_CN_URL, headers={"User-Agent": "Misay-Build/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                cached_isl.write_bytes(resp.read())
+        except Exception as exc:
+            print(f"WARNING: Could not fetch ChineseSimplified.isl ({exc!r}); using Default.isl")
+            return "compiler:Default.isl"
+    return str(cached_isl)
 
 
 def ensure_inno_setup() -> Path:
@@ -119,6 +138,13 @@ def ensure_inno_setup() -> Path:
     return iscc
 
 
+def write_sha256sums(installer_path: Path) -> Path:
+    digest = hashlib.sha256(installer_path.read_bytes()).hexdigest()
+    sums_path = installer_path.parent / "SHA256SUMS.txt"
+    sums_path.write_text(f"{digest}  {installer_path.name}\n", encoding="utf-8")
+    return sums_path
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     stage_resources()
@@ -131,20 +157,33 @@ def main() -> int:
         cwd=str(ROOT),
     )
 
-    exe_path = DIST_DIR / "Misay" / "Misay.exe"
+    dist_app_dir = DIST_DIR / "Misay"
+    exe_path = dist_app_dir / "Misay.exe"
     if not exe_path.exists():
         raise FileNotFoundError(f"Expected built executable missing: {exe_path}")
-    print(f"Built {exe_path} ({exe_path.stat().st_size:,} bytes)")
+    verify_clean_dist(dist_app_dir)
+    print(f"Built clean {exe_path} ({exe_path.stat().st_size:,} bytes)")
 
     print("=== COMPILING INNO SETUP INSTALLER ===")
     iscc = ensure_inno_setup()
+    lang_file = resolve_inno_lang_file(iscc)
     iss = ROOT / "packaging" / "misay_installer.iss"
-    subprocess.check_call([str(iscc), str(iss)], cwd=str(ROOT))
+    subprocess.check_call(
+        [
+            str(iscc),
+            f"/DMyAppVersion={__version__}",
+            f"/DLangFile={lang_file}",
+            str(iss),
+        ],
+        cwd=str(ROOT),
+    )
 
     installer = DIST_DIR / f"Misay-Setup-{__version__}.exe"
     if not installer.exists():
         raise FileNotFoundError(f"Expected installer missing: {installer}")
+    sums_path = write_sha256sums(installer)
     print(f"BUILD_SUCCESS: {installer} ({installer.stat().st_size:,} bytes)")
+    print(f"SHA256SUMS: {sums_path}")
     return 0
 
 

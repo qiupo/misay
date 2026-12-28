@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Misay v0.2.0 self-contained Windows desktop app."""
+"""PyInstaller spec for clean, self-contained Misay Windows desktop app (no proprietary blobs)."""
 
 import os
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
@@ -11,8 +12,6 @@ datas = [
     (str(ROOT / "misay" / "web_ui"), "misay/web_ui"),
     (str(ROOT / "misay" / "plugins" / "firmware" / "_template.py"), "misay/plugins/firmware"),
     (str(ROOT / "misay" / "plugins" / "remotes" / "_template.py"), "misay/plugins/remotes"),
-    (str(ROOT / "resources" / "VBCABLE_Driver_Pack45.zip"), "resources"),
-    (str(ROOT / "resources" / "rtl8851b_bt_fw_rom_patch.dat"), "resources"),
     (str(ROOT / "resources" / "misay.ico"), "resources"),
 ]
 binaries = []
@@ -23,6 +22,8 @@ hiddenimports = [
     "cffi",
     "cryptography",
     "misay.web_server",
+    "misay.ui_window",
+    "misay.icon_assets",
     "misay.winusb_manager",
     "misay.vbcable_manager",
     "misay.audio_policy",
@@ -49,6 +50,31 @@ for pkg in ("av", "_sounddevice_data"):
     datas += d
     binaries += b
     hiddenimports += h
+
+# Bundle native Edge WebView2 window stack on Windows (pywebview >= 6.0 + pythonnet >= 3.0.5)
+if sys.platform == "win32":
+    for pkg in ("webview", "pythonnet", "clr_loader"):
+        try:
+            d, b, h = collect_all(pkg)
+            datas += d
+            binaries += b
+            hiddenimports += h
+        except Exception as exc:
+            print(f"WARNING: {pkg} hook failed: {exc}")
+    hiddenimports += [
+        "clr",
+        "webview.platforms.winforms",
+        "webview.platforms.edgechromium",
+    ]
+    try:
+        import webview
+
+        wv_loader = Path(webview.__file__).resolve().parent / "lib" / "x64" / "WebView2Loader.dll"
+        if wv_loader.is_file():
+            binaries.append((str(wv_loader), "webview/lib"))
+            binaries.append((str(wv_loader), "."))
+    except Exception as exc:
+        print(f"WARNING: WebView2Loader.dll copy skipped: {exc}")
 
 datas += collect_data_files("bumble")
 hiddenimports += collect_submodules("bumble")

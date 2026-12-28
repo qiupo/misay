@@ -40,8 +40,11 @@
     { label: "方向下", keys: ["down"] },
     { label: "方向左", keys: ["left"] },
     { label: "方向右", keys: ["right"] },
+    { label: "上一页 PageUp", keys: ["pageup"] },
+    { label: "下一页 PageDown", keys: ["pagedown"] },
     { label: "回车 Enter", keys: ["enter"] },
     { label: "退出 Esc", keys: ["esc"] },
+    { label: "退格删除 Backspace", keys: ["backspace"] },
     { label: "右键菜单 Apps", keys: ["apps"] },
     { label: "播放/暂停", keys: ["play_pause"] },
     { label: "下一曲", keys: ["next_track"] },
@@ -52,13 +55,14 @@
     { label: "空格 Space", keys: ["space"] },
     { label: "显示桌面 (Win+D)", keys: ["lwin", "d"] },
     { label: "关闭标签 (Ctrl+W)", keys: ["lctrl", "w"] },
+    { label: "切换标签页 · 长按连切 (Ctrl+Tab)", keys: ["lctrl", "tab"] },
     { label: "复制 (Ctrl+C)", keys: ["lctrl", "c"] },
     { label: "粘贴 (Ctrl+V)", keys: ["lctrl", "v"] },
     { label: "撤销 (Ctrl+Z)", keys: ["lctrl", "z"] },
-    { label: "切换窗口 · 智能连按多选 (按住Alt连按Tab)", keys: ["sticky:lalt+tab"] },
+    { label: "切换窗口 · 智能连按 / 长按多选 (Alt+Tab)", keys: ["sticky:lalt+tab"] },
     { label: "窗口列表 · 常驻方向键选 (Ctrl+Alt+Tab)", keys: ["lctrl", "lalt", "tab"] },
     { label: "任务视图 · 全屏选窗口 (Win+Tab)", keys: ["lwin", "tab"] },
-    { label: "快速切回上一窗口 (单次 Alt+Tab)", keys: ["lalt", "tab"] },
+    { label: "快速切回上一窗口 / 长按连切 (Alt+Tab)", keys: ["lalt", "tab"] },
     { label: "截图 (Win+Shift+S)", keys: ["lwin", "lshift", "s"] },
   ];
 
@@ -81,7 +85,16 @@
     right: "→",
     enter: "Enter",
     esc: "Esc",
+    tab: "Tab",
     space: "Space",
+    backspace: "Backspace",
+    delete: "Del",
+    pageup: "PgUp",
+    pagedown: "PgDn",
+    home: "Home",
+    end: "End",
+    equal: "=",
+    minus: "−",
     apps: "Apps",
     vol_up: "音量+",
     vol_down: "音量−",
@@ -330,17 +343,26 @@
     document.getElementById("custom-voice-box").hidden = cur !== "custom";
   }
 
+  const REPEAT_BEHAVIOR_KINDS = new Set([
+    "hold_repeat",
+    "tap_repeat",
+    "mod_hold_repeat",
+    "sticky",
+  ]);
+
   function renderMappings() {
     if (!appState) return;
     const tbody = document.getElementById("mapping-tbody");
     tbody.innerHTML = "";
     const map = appState.config.button_mappings || {};
+    const behaviors = appState.button_hold_behaviors || {};
     const orderedKeys = Array.from(
       new Set([...Object.keys(BUTTON_LABELS), ...Object.keys(map)])
     ).filter((k) => k in map || k in BUTTON_LABELS);
 
     orderedKeys.forEach((token) => {
       const keys = map[token] || [];
+      const beh = behaviors[token];
       const tr = document.createElement("tr");
       tr.dataset.token = token;
 
@@ -350,10 +372,21 @@
       tdName.querySelector("div").textContent = token;
 
       const tdKeys = document.createElement("td");
+      const scell = document.createElement("div");
+      scell.className = "shortcut-cell";
       const kgrp = document.createElement("span");
       kgrp.className = "kbd-group";
       renderKbdGroup(kgrp, keys);
-      tdKeys.appendChild(kgrp);
+      scell.appendChild(kgrp);
+      if (beh && beh.kind && beh.kind !== "none" && beh.badge) {
+        const badge = document.createElement("span");
+        const isRepeat = REPEAT_BEHAVIOR_KINDS.has(beh.kind);
+        badge.className = `hold-badge ${isRepeat ? "hold-badge-repeat" : "hold-badge-once"}`;
+        badge.textContent = beh.badge;
+        if (beh.detail) badge.title = beh.detail;
+        scell.appendChild(badge);
+      }
+      tdKeys.appendChild(scell);
 
       const tdSel = document.createElement("td");
       const sel = document.createElement("select");
@@ -373,6 +406,7 @@
             body: JSON.stringify({ token, keys: opt.keys }),
           });
           appState.config.button_mappings = r.button_mappings;
+          if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
           renderMappings();
           showToast(`已更新 ${BUTTON_LABELS[token] || token}`);
         } catch (err) {
@@ -404,9 +438,15 @@
     const vbBadge = document.getElementById("wiz-vb-badge");
     vbBadge.className = vb.installed ? "badge badge-ok" : "badge badge-pending";
     vbBadge.textContent = vb.installed ? "已就绪" : "未安装";
+    const vbBtn = document.getElementById("btn-install-vbcable");
+    if (vbBtn) {
+      vbBtn.textContent = vb.bundled_zip ? "一键安装内置 VB-CABLE" : "一键下载并安装 VB-CABLE";
+    }
     document.getElementById("wiz-vb-details").textContent = vb.installed
       ? `默认播放：${vb.default_render?.name || "—"}（${vb.speaker_protected ? "已保护未劫持" : "⚠ 请勿设为 CABLE"}） · 默认录音：${vb.default_capture?.name || "—"}`
-      : `内置驱动包状态：${vb.bundled_zip ? "已内置离线安装包" : "未找到内置包（将尝试联网下载）"}`;
+      : (vb.bundled_zip
+        ? "已检测到离线驱动包，点击下方按钮即可静默安装"
+        : "尚未安装（点击下方按钮将自动从 VB-Audio 官方源下载并静默安装）");
 
     const dongles = appState.dongles || [];
     const bleActive = ["scanning", "connecting", "connected", "recording", "always_on"].includes(appState.ble?.status);
@@ -455,6 +495,18 @@
         item.append(info, act);
         dList.appendChild(item);
       });
+    }
+
+    const fwEl = document.getElementById("wiz-fw-details");
+    if (fwEl) {
+      const fw = appState.firmware || {};
+      const files = fw.files || [];
+      if (files.length) {
+        const summary = files.slice(0, 4).map((f) => `${f.name} (${Math.max(1, Math.round((f.size || 0) / 1024))} KB)`).join("、");
+        fwEl.textContent = `蓝牙冷启动固件缓存：已缓存 ${summary}${files.length > 4 ? ` 等 ${files.length} 个文件` : ""}`;
+      } else {
+        fwEl.textContent = "蓝牙冷启动固件：尚未缓存（接管时自动从本机驱动库提取，缺失时自动从 linux-firmware 在线获取）";
+      }
     }
 
     const ble = appState.ble || {};
@@ -573,6 +625,7 @@
             body: JSON.stringify({ token: target.token, keys: recordedCombo }),
           });
           appState.config.button_mappings = r.button_mappings;
+          if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
           showToast(`已录制：${recordedCombo.map((k) => KEY_DISPLAY[k] || k).join("+")}`);
         } catch (err) {
           showToast(`保存失败：${err.message}`);
@@ -716,6 +769,7 @@
     if (!ok) return;
     const r = await api("/api/mappings", { method: "POST", body: JSON.stringify({ reset: true }) });
     appState.config.button_mappings = r.button_mappings;
+    if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
     renderMappings();
     showToast("已恢复默认按键映射");
   });
@@ -724,6 +778,7 @@
     if (!lastRawToken) return;
     const r = await api("/api/mappings", { method: "POST", body: JSON.stringify({ token: lastRawToken, keys: [] }) });
     appState.config.button_mappings = r.button_mappings;
+    if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
     renderMappings();
     const row = document.querySelector(`tr[data-token="${lastRawToken}"]`);
     if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -744,6 +799,50 @@
     appState.dongles = r.dongles;
     renderSetup();
     showToast("已刷新 USB 蓝牙设备列表");
+  });
+
+  document.getElementById("btn-fetch-firmware").addEventListener("click", async () => {
+    resetProgress();
+    try {
+      await api("/api/setup/firmware-fetch", { method: "POST", body: JSON.stringify({}) });
+    } catch (e) {
+      showToast(e.message);
+    }
+  });
+
+  document.getElementById("btn-import-firmware").addEventListener("click", () => {
+    const inp = document.getElementById("input-firmware-file");
+    if (inp) inp.click();
+  });
+
+  document.getElementById("input-firmware-file").addEventListener("change", async (e) => {
+    const inp = e.currentTarget;
+    const file = inp.files && inp.files[0];
+    inp.value = "";
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showToast("固件文件超过 2 MB 上限");
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("读取本地文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const commaIdx = dataUrl.indexOf(",");
+      const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      const res = await api("/api/setup/firmware-import", {
+        method: "POST",
+        body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+      });
+      appState.firmware = res.firmware;
+      renderSetup();
+      showToast(`已导入固件：${(res.saved || [file.name]).join("、")}`);
+    } catch (err) {
+      showToast(`导入失败：${err.message}`);
+    }
   });
 
   document.getElementById("btn-restore-bt").addEventListener("click", async () => {

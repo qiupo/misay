@@ -26,14 +26,23 @@ def redact_text(text: str) -> str:
 def _list_driverstore_bt_firmware() -> List[Dict[str, Any]]:
     if sys.platform != "win32":
         return []
+    from misay.rtk_v2_firmware import DRIVERSTORE_RTK_GLOBS
+
     out: List[Dict[str, Any]] = []
-    patterns = [
-        r"C:\Windows\System32\DriverStore\FileRepository\rtkfilter*\rtl*.*",
+    seen = set()
+    patterns = list(DRIVERSTORE_RTK_GLOBS) + [
         r"C:\Windows\System32\DriverStore\FileRepository\ibtusb*\ibt*.*",
     ]
     for pat in patterns:
         for p_str in sorted(glob.glob(pat)):
+            key = p_str.lower()
+            if key in seen:
+                continue
+            seen.add(key)
             p = Path(p_str)
+            low = p.name.lower()
+            if not (low.startswith("rtl") or low.startswith("ibt")):
+                continue
             if p.is_file() and p.suffix.lower() in (".dat", ".bin", ".sfi", ".ddc", ".bseq"):
                 out.append({"name": p.name, "size": p.stat().st_size, "pkg": p.parent.name})
     return out[:40]
@@ -59,8 +68,11 @@ def _list_audio_endpoints_summary() -> List[str]:
 
 
 def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
+    from misay.rtk_v2_firmware import get_firmware_cache_status
+
     dongles = winusb_manager.list_bluetooth_usb_dongles()
     vbcable = vbcable_manager.get_vbcable_status()
+    cached_firmware = get_firmware_cache_status()
     plugins = describe_plugins()
     log_path = get_log_path()
     log_tail: List[str] = []
@@ -93,6 +105,10 @@ def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
         },
         "dongles": dongles,
         "driverstore_firmware": _list_driverstore_bt_firmware(),
+        "cached_firmware": {
+            **cached_firmware,
+            "cache_dir": redact_text(cached_firmware.get("cache_dir", "")),
+        },
         "vbcable": {
             "installed": vbcable.get("installed"),
             "speaker_protected": vbcable.get("speaker_protected"),
@@ -153,13 +169,20 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
                 f"WinUSB=`{d.get('is_winusb')}` | Hint=`{d.get('chip_hint', '')}`"
             )
 
-    lines.extend(["", "## 3. DriverStore 蓝牙固件文件（仅文件名与大小）"])
+    lines.extend(["", "## 3. DriverStore 与本地缓存蓝牙固件（仅文件名与大小）"])
     fw_list = diag.get("driverstore_firmware") or []
     if not fw_list:
-        lines.append("- （未在 DriverStore 中检测到 Realtek/Intel 蓝牙固件）")
+        lines.append("- DriverStore: （未检测到 Realtek/Intel 蓝牙固件）")
     else:
         for fw in fw_list:
-            lines.append(f"- `{fw['name']}` ({fw['size']} B) — `{fw['pkg']}`")
+            lines.append(f"- DriverStore: `{fw['name']}` ({fw['size']} B) — `{fw['pkg']}`")
+    cached_fw = diag.get("cached_firmware") or {}
+    cached_files = cached_fw.get("files") or []
+    if cached_files:
+        summary = ", ".join(f"`{f['name']}` ({f['size']} B)" for f in cached_files[:12])
+        lines.append(f"- Misay 固件缓存 (`{cached_fw.get('cache_dir', '')}`): {summary}")
+    else:
+        lines.append(f"- Misay 固件缓存 (`{cached_fw.get('cache_dir', '')}`): （空）")
 
     vb = diag.get("vbcable") or {}
     lines.extend(

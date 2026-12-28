@@ -1,6 +1,11 @@
-; Inno Setup 7 script for Misay 小米遥控器语音桥 v0.4.2
+; Inno Setup script for Misay 小米遥控器语音桥 (clean installer, no proprietary blobs)
 #define MyAppName "Misay 小米遥控器语音桥"
-#define MyAppVersion "0.4.2"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+#ifndef LangFile
+  #define LangFile "compiler:Languages\ChineseSimplified.isl"
+#endif
 #define MyAppExeName "Misay.exe"
 
 [Setup]
@@ -24,7 +29,7 @@ WizardStyle=modern
 CloseApplications=force
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "{#LangFile}"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："

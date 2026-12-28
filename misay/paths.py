@@ -11,9 +11,15 @@ from pathlib import Path
 from typing import Optional
 
 LEGACY_DIR = Path(r"C:\misay")
-DRIVERSTORE_FW_GLOB = (
-    r"C:\Windows\System32\DriverStore\FileRepository\rtkfilter*\rtl8851b_bt_fw_rom_patch.dat"
+DRIVERSTORE_FW_GLOBS = (
+    r"C:\Windows\System32\DriverStore\FileRepository\rtkfilter*\*rtl8851b*.dat",
+    r"C:\Windows\System32\DriverStore\FileRepository\rtkfilter*\*rtl8851b*.bin",
+    r"C:\Windows\System32\DriverStore\FileRepository\*rtk*\*rtl8851b*.dat",
+    r"C:\Windows\System32\DriverStore\FileRepository\*rtk*\*rtl8851b*.bin",
+    r"C:\Windows\System32\DriverStore\FileRepository\*realtek*\*rtl8851b*.dat",
+    r"C:\Windows\System32\DriverStore\FileRepository\*realtek*\*rtl8851b*.bin",
 )
+DRIVERSTORE_FW_GLOB = DRIVERSTORE_FW_GLOBS[0]
 
 
 def is_frozen() -> bool:
@@ -58,6 +64,16 @@ def get_audio_backup_path() -> Path:
     return get_data_dir() / "audio_defaults_backup.json"
 
 
+def get_firmware_cache_dir() -> Path:
+    cache_dir = get_data_dir() / "firmware" / "rtk"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def get_ui_window_state_path() -> Path:
+    return get_data_dir() / "ui_window.json"
+
+
 def get_user_plugins_dir(kind: str = "") -> Path:
     """Return %LOCALAPPDATA%\\Misay\\plugins[/<kind>] and ensure subdirs exist."""
     base = get_data_dir() / "plugins"
@@ -71,7 +87,10 @@ def get_user_plugins_dir(kind: str = "") -> Path:
 
 
 def get_default_firmware_path() -> Path:
+    cache_dir = get_firmware_cache_dir()
     candidates = [
+        cache_dir / "rtl8851b_bt_fw_rom_patch.dat",
+        cache_dir / "rtl8851bu_fw.bin",
         resource_path("resources", "rtl8851b_bt_fw_rom_patch.dat"),
         LEGACY_DIR / "firmware" / "rtl8851b_bt_fw_rom_patch.dat",
     ]
@@ -79,10 +98,11 @@ def get_default_firmware_path() -> Path:
         if c.exists():
             return c
     if sys.platform == "win32":
-        matches = sorted(glob.glob(DRIVERSTORE_FW_GLOB))
-        if matches:
-            return Path(matches[0])
-    return candidates[0]
+        for pattern in DRIVERSTORE_FW_GLOBS:
+            matches = sorted(glob.glob(pattern))
+            if matches:
+                return Path(matches[0])
+    return cache_dir / "rtl8851bu_fw.bin"
 
 
 def get_bundled_vbcable_zip() -> Optional[Path]:
@@ -100,7 +120,15 @@ def get_icon_path() -> Optional[Path]:
     p = resource_path("resources", "misay.ico")
     if p.exists():
         return p
-    return None
+    cached = get_data_dir() / "misay.ico"
+    if not cached.exists():
+        try:
+            from misay.icon_assets import save_ico
+
+            save_ico(cached)
+        except Exception:
+            return None
+    return cached if cached.exists() else None
 
 
 def migrate_legacy_data_dir() -> list[str]:

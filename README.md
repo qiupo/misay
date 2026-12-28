@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-0f766e?style=flat-square" alt="项目首页"></a>
-  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v0.4.2-1e293b?style=flat-square" alt="版本 v0.4.2"></a>
+  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.0.0-1e293b?style=flat-square" alt="版本 v1.0.0"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.13+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" alt="MIT License"></a>
@@ -58,24 +58,25 @@ Misay 通过 WinUSB 独占接管一个蓝牙 USB 接口，使用 [Google Bumble]
 
 - 控制面板左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与实时键盘录制（录制期间自动暂停桌面按键注入）。
 - 支持一键恢复默认映射或单独禁用按键（电源键默认禁用）。
+- **按动作自适应长按行为**：方向键、翻页、退格、音量、撤销与窗口切换（`Alt+Tab` / `Ctrl+Tab`）支持长按连发；确认、返回、静音、播放暂停与关闭标签等单次触发防误触；空格长按保持按下状态（兼容视频长按倍速）。
 - 内置 4 种窗口切换动作：
   - **智能连按 `Alt+Tab`**：首次按下保持 `LAlt` 并点按 `Tab`，继续连按或使用方向键可选取第 3、4、5 个窗口；按 **OK** 释放 `LAlt` 切入（不误发回车），按 **返回** 先发 `Esc` 再松 `LAlt`，停按 **1.4 秒** 自动释放。断连、语音触发或按其他键时也会强制释放 `LAlt`。
   - **常驻窗口列表 `Ctrl+Alt+Tab`**：Windows 原生常驻切换列表，方向键选择后按 OK 确认。
   - **任务视图 `Win+Tab`**：全屏查看所有窗口与虚拟桌面。
   - **单次 `Alt+Tab`**：单次切换回上一个窗口。
 
-### 4. 安装向导、托盘与安全限制
+### 4. 独立原生窗口、安装向导、托盘与安全限制
 
-- 本地 Web 控制面板（仅监听 `127.0.0.1` + 随机 Token 鉴权），配合系统托盘常驻与开机自启。
-- 3 步安装向导：静默安装 `VB-CABLE`、接管 WinUSB 蓝牙适配器、配对遥控器。
+- 独立桌面设置窗口（基于系统自带 Edge WebView2 / `pywebview` 子进程，使用 Misay 专属应用与任务栏图标，若系统缺少 WebView2 则自动回退至 Edge `--app` 模式），后端仅监听 `127.0.0.1` + 随机 Token 鉴权，配合系统托盘常驻与开机自启。
+- 3 步安装向导：一键从 VB-Audio 官方源下载并静默安装 `VB-CABLE`、接管 WinUSB 蓝牙适配器、配对遥控器。
 - **网络接口保护**：代码层硬性屏蔽 Wi-Fi（如 `MI_02`）与有线网卡，仅允许接管蓝牙接口。
 - **默认外放保护**：安装 `VB-CABLE` 后立即校验并恢复原有的 Windows 默认播放设备，避免声音被路由至 `CABLE Input`。
 - **静默运行与回滚**：所有子进程通过 `CREATE_NO_WINDOW` 启动避免闪黑框，控制面板随时支持一键「恢复原厂蓝牙驱动」。
 
-### 5. 多蓝牙棒兼容与热插拔插件
+### 5. 多蓝牙棒兼容、运行期固件引入与热插拔插件
 
-- 内置 `Realtek RTL8851BU`（`RTBTCore` v2）冷启动固件加载器。
-- 接管 WinUSB 前自动从 Windows DriverStore 缓存 Realtek 固件，配合 `bumble.drivers.rtk` 支持 `RTL8761BU/BW` 等蓝牙棒。
+- 安装包本身**不包含任何第三方闭源固件或驱动**，运行期按「本机缓存 → Windows DriverStore 自动提取 → `linux-firmware` 在线拉取 → 控制面板手动导入 `.dat/.bin`」多层获取 Realtek 固件。
+- 内置 `Realtek RTL8851BU`（`RTBTCore` v2）冷启动固件加载器，配合 `bumble.drivers.rtk` 支持 `RTL8761BU/BW` 等蓝牙棒。
 - 支持向 `%LOCALAPPDATA%\Misay\plugins\firmware\` 或 `remotes\` 放入单文件 `.py` 插件扩展其他芯片或遥控器，重启生效且无需重打包 `Misay.exe`；插件加载错误自动隔离不影响主程序运行。
 
 ---
@@ -111,10 +112,10 @@ flowchart LR
 
 ## 快速上手
 
-1. 运行打包好的 `Misay-Setup-0.4.2.exe`（本地打包步骤见下方 [从源码运行与打包](#从源码运行与打包)；因安装包内含第三方闭源驱动，GitHub Releases 不直接提供二进制安装包）。
+1. 前往 [GitHub Releases](https://github.com/qiupo/misay/releases) 直接下载干净单文件安装程序 `Misay-Setup-<版本>.exe` 并安装（由 GitHub Actions `windows-latest` 自动构建，**不包含**第三方闭源固件或驱动）。也可以在本地按下方 [从源码运行与打包](#从源码运行与打包) 自行构建。
 2. 在控制面板「安装向导与设备维护」中依次完成：
-   - **第 1 步**：点击 **一键安装内置 VB-CABLE**（默认外放自动受保护，`CABLE Output` 设为默认麦克风）。
-   - **第 2 步**：选择独立 USB 蓝牙棒，点击 **接管此蓝牙棒**（不影响 Wi-Fi 与有线网卡）。
+   - **第 1 步**：点击 **一键下载并安装 VB-CABLE**（首次自动从 VB-Audio 官方源下载并静默安装，默认外放自动受保护，`CABLE Output` 设为默认麦克风）。
+   - **第 2 步**：选择独立 USB 蓝牙棒，点击 **接管此蓝牙棒**（自动从本机 DriverStore 提取或从 `linux-firmware` 在线获取固件，不影响 Wi-Fi 与有线网卡；离线环境也可点击「手动导入固件」）。
    - **第 3 步**：同时按住遥控器 **「主页键 + 菜单键」** 进入配对，状态显示「已连接」后即可使用。
 3. 需要还原蓝牙棒时，在控制面板点击 **恢复原厂蓝牙驱动**。
 
@@ -163,9 +164,9 @@ flowchart LR
 ## 常见问题
 
 <details>
-<summary><b>为什么 Releases 中不提供 Misay-Setup.exe？</b></summary>
+<summary><b>GitHub Releases 里的 Misay-Setup.exe 包含第三方闭源驱动或固件吗？</b></summary>
 
-安装包内置了 `VB-CABLE` 与 Realtek 蓝牙固件，二者分属各自权利人所有。公开仓库与 Releases 仅分发 MIT 开源代码；运行本地打包脚本时会自动从官方渠道与本机 Windows DriverStore 暂存资源并构建安装包。
+不包含。`Misay-Setup-<版本>.exe` 由 GitHub Actions 自动构建并通过干净包校验（严禁任何 `.dat` 固件与 `VBCABLE*.zip` 进入安装包）。首次使用时，控制面板会在用户本机自动从 VB-Audio 官方源下载 `VB-CABLE`，并按「Windows DriverStore 自动提取 → `linux-firmware` 在线拉取 → 手动导入」获取 Realtek 蓝牙冷启动固件。
 </details>
 
 <details>
@@ -204,7 +205,7 @@ python -m venv .venv
 # 启动控制面板与系统托盘
 .\.venv\Scripts\python.exe -m misay --tray
 
-# 构建独立 exe 与 Misay-Setup-0.4.2.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
+# 构建独立 exe 与 Misay-Setup-1.0.0.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
 

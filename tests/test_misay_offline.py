@@ -436,13 +436,31 @@ class TestWebServerAPI(unittest.TestCase):
 
                 map_res = call("/api/mappings", "POST", {"token": "kbd:0xF1", "keys": ["lctrl", "w"]})
                 self.assertEqual(map_res["button_mappings"]["kbd:0xF1"], ["lctrl", "w"])
+                self.assertEqual(map_res["button_hold_behaviors"]["kbd:0xF1"]["kind"], "tap_once")
 
                 sticky_res = call("/api/mappings", "POST", {"token": "kbd:0x65", "keys": ["sticky:lalt+tab"]})
                 self.assertEqual(sticky_res["button_mappings"]["kbd:0x65"], ["sticky:lalt+tab"])
+                self.assertEqual(sticky_res["button_hold_behaviors"]["kbd:0x65"]["kind"], "sticky")
 
                 rec_res = call("/api/recording-keys", "POST", {"paused": True})
                 self.assertTrue(rec_res["paused"])
                 self.assertTrue(injector.paused)
+
+                release_calls = {"count": 0}
+                orig_release_all = injector.release_all_held
+
+                def _spy_release_all():
+                    release_calls["count"] += 1
+                    return orig_release_all()
+
+                injector.release_all_held = _spy_release_all
+                try:
+                    km_off = call("/api/config", "POST", {"enable_key_mapping": False})
+                    self.assertTrue(km_off["ok"])
+                    self.assertFalse(cfg.enable_key_mapping)
+                    self.assertEqual(release_calls["count"], 1)
+                finally:
+                    injector.release_all_held = orig_release_all
 
                 mode_res = call("/api/config", "POST", {"mic_mode": "always_on"})
                 self.assertTrue(mode_res["ok"])
@@ -455,8 +473,11 @@ class TestWebServerAPI(unittest.TestCase):
                 self.assertEqual(applied["count"], 2)
 
                 state_res = call("/api/state")
-                self.assertEqual(state_res["version"], "0.4.2")
+                self.assertEqual(state_res["version"], "1.0.0")
                 self.assertEqual(state_res["repo_url"], "https://github.com/qiupo/misay")
+                self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x51"]["kind"], "hold_repeat")
+                self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x80"]["kind"], "tap_repeat")
+                self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x28"]["kind"], "hold_once")
 
                 diag_res = call("/api/diagnostics")
                 self.assertIn("markdown", diag_res)

@@ -8,7 +8,8 @@ import sys
 import threading
 import time
 from ctypes import POINTER, Structure, Union, c_int32, c_uint16, c_uint32, c_uint64, c_void_p, sizeof
-from typing import Dict, List, Optional, Set, Tuple
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 # Exact 24-bit Consumer Control bit -> Usage mapping from Xiaomi 2717:32B8 0x2A4B Report Map (rid=0xF1).
 CONSUMER_BIT_TO_USAGE: List[int] = [
@@ -135,6 +136,55 @@ STICKY_NAV_KEYS: Set[str] = {"up", "down", "left", "right", "tab"}
 STICKY_CONFIRM_KEYS: Set[str] = {"enter"}
 STICKY_CANCEL_KEYS: Set[str] = {"esc"}
 
+MODIFIER_KEY_FAMILY: Dict[str, str] = {
+    "lctrl": "ctrl",
+    "rctrl": "ctrl",
+    "ctrl": "ctrl",
+    "lalt": "alt",
+    "ralt": "alt",
+    "alt": "alt",
+    "lshift": "shift",
+    "rshift": "shift",
+    "shift": "shift",
+    "lwin": "win",
+    "rwin": "win",
+    "win": "win",
+}
+
+ARROW_KEYS: Set[str] = {"up", "down", "left", "right"}
+PAGE_KEYS: Set[str] = {"pageup", "pagedown"}
+EDIT_REPEAT_KEYS: Set[str] = {"backspace", "delete"}
+VOLUME_REPEAT_KEYS: Set[str] = {"vol_up", "vol_down"}
+ZOOM_KEYS: Set[str] = {"equal", "minus"}
+PRINTABLE_REPEAT_KEYS: Set[str] = (
+    {chr(c) for c in range(ord("a"), ord("z") + 1)}
+    | {str(d) for d in range(0, 10)}
+    | {
+        "semicolon",
+        "equal",
+        "comma",
+        "minus",
+        "period",
+        "slash",
+        "grave",
+        "lbracket",
+        "backslash",
+        "rbracket",
+        "quote",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ButtonBehavior:
+    kind: str  # none | sticky | hold_repeat | tap_repeat | mod_hold_repeat | hold_once | tap_once
+    mods: Tuple[str, ...] = ()
+    trigger: str = ""
+    delay_s: float = 0.0
+    interval_s: float = 0.0
+    badge: str = ""
+    detail: str = ""
+
 
 def parse_sticky_action(keys: List[str]) -> Optional[Tuple[List[str], str]]:
     """Parse ['sticky:lalt+tab'] -> (['lalt'], 'tab'), or return None."""
@@ -147,6 +197,200 @@ def parse_sticky_action(keys: List[str]) -> Optional[Tuple[List[str], str]]:
     if len(parts) < 2 or any(p not in VK_MAP for p in parts):
         return None
     return parts[:-1], parts[-1]
+
+
+def classify_button_behavior(keys: List[str]) -> ButtonBehavior:
+    """Classify the press/long-press behavior for a mapped button action."""
+    if not keys:
+        return ButtonBehavior(kind="none", badge="已禁用", detail="无动作")
+
+    sticky = parse_sticky_action(keys)
+    if sticky is not None:
+        mods, trigger = sticky
+        return ButtonBehavior(
+            kind="sticky",
+            mods=tuple(mods),
+            trigger=trigger,
+            delay_s=0.42,
+            interval_s=0.24,
+            badge="连按/长按连切",
+            detail="点按或长按连续切换窗口，松手后保留 1.4 秒供方向键微调或 OK 确认",
+        )
+
+    if len(keys) == 1:
+        k = str(keys[0]).strip().lower()
+        if k not in VK_MAP:
+            return ButtonBehavior(kind="none", badge="未知按键", detail=f"未识别键名：{k}")
+        if k in ARROW_KEYS:
+            return ButtonBehavior(
+                kind="hold_repeat",
+                trigger=k,
+                delay_s=0.35,
+                interval_s=0.06,
+                badge="长按连发",
+                detail="短按移动一步，长按 0.35 秒后持续连续移动/滚动（保持按下状态，兼容视频长按倍速）",
+            )
+        if k in EDIT_REPEAT_KEYS:
+            return ButtonBehavior(
+                kind="hold_repeat",
+                trigger=k,
+                delay_s=0.35,
+                interval_s=0.06,
+                badge="长按连删",
+                detail="短按删一字，长按 0.35 秒后持续连续删除",
+            )
+        if k in PAGE_KEYS:
+            return ButtonBehavior(
+                kind="hold_repeat",
+                trigger=k,
+                delay_s=0.40,
+                interval_s=0.16,
+                badge="长按连翻",
+                detail="短按翻一页，长按 0.4 秒后匀速连续翻页",
+            )
+        if k == "tab":
+            return ButtonBehavior(
+                kind="hold_repeat",
+                trigger=k,
+                delay_s=0.40,
+                interval_s=0.12,
+                badge="长按连发",
+                detail="短按切换焦点，长按 0.4 秒后连续切换",
+            )
+        if k in VOLUME_REPEAT_KEYS:
+            return ButtonBehavior(
+                kind="tap_repeat",
+                trigger=k,
+                delay_s=0.35,
+                interval_s=0.075,
+                badge="长按调音",
+                detail="短按微调一格，长按 0.35 秒后平滑连续调节音量",
+            )
+        if k in PRINTABLE_REPEAT_KEYS:
+            return ButtonBehavior(
+                kind="hold_repeat",
+                trigger=k,
+                delay_s=0.40,
+                interval_s=0.065,
+                badge="长按连发",
+                detail="短按单次输入，长按 0.4 秒后模拟键盘自动连发",
+            )
+        if k == "space":
+            return ButtonBehavior(
+                kind="hold_once",
+                trigger=k,
+                badge="按住保持",
+                detail="短按空格/播放暂停，长按保持按下不误连发（兼容视频长按倍速与临时开麦）",
+            )
+        if k in MODIFIER_KEY_FAMILY:
+            return ButtonBehavior(
+                kind="hold_once",
+                trigger=k,
+                badge="按住保持",
+                detail="按住期间保持修饰键按下，松手立即释放",
+            )
+        return ButtonBehavior(
+            kind="hold_once",
+            trigger=k,
+            badge="单次防误触",
+            detail="按下触发一次，长按不连发，避免误确认或反复开关",
+        )
+
+    norm = [str(k).strip().lower() for k in keys if str(k).strip()]
+    if len(norm) >= 2:
+        mods = norm[:-1]
+        trigger = norm[-1]
+        if (
+            all(m in MODIFIER_KEY_FAMILY for m in mods)
+            and trigger in VK_MAP
+            and trigger not in MODIFIER_KEY_FAMILY
+        ):
+            fams = {MODIFIER_KEY_FAMILY[m] for m in mods}
+            if trigger == "tab" and fams in ({"alt"}, {"alt", "shift"}, {"ctrl"}, {"ctrl", "shift"}):
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger="tab",
+                    delay_s=0.42,
+                    interval_s=0.24,
+                    badge="长按连切·松手进",
+                    detail="短按秒切上一个窗口/标签，长按保持修饰键连续切换，松手立即切入",
+                )
+            if trigger == "tab" and fams == {"shift"}:
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger="tab",
+                    delay_s=0.40,
+                    interval_s=0.12,
+                    badge="长按连发",
+                    detail="短按反向切换一项，长按连续反向切换",
+                )
+            if trigger in ARROW_KEYS and fams <= {"ctrl", "shift"} and bool(fams):
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger=trigger,
+                    delay_s=0.35,
+                    interval_s=0.07,
+                    badge="长按连发",
+                    detail="按住修饰键连续方向移动或扩选",
+                )
+            if trigger in PAGE_KEYS and fams <= {"ctrl", "shift"} and bool(fams):
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger=trigger,
+                    delay_s=0.40,
+                    interval_s=0.18,
+                    badge="长按连切",
+                    detail="按住修饰键匀速连续切换标签或翻页",
+                )
+            if trigger in EDIT_REPEAT_KEYS and fams == {"ctrl"}:
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger=trigger,
+                    delay_s=0.38,
+                    interval_s=0.11,
+                    badge="长按连删",
+                    detail="按住 Ctrl 连续按词删除",
+                )
+            if trigger in ZOOM_KEYS and fams == {"ctrl"}:
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger=trigger,
+                    delay_s=0.40,
+                    interval_s=0.14,
+                    badge="长按缩放",
+                    detail="短按缩放一档，长按连续缩放",
+                )
+            if (fams == {"ctrl"} and trigger in {"z", "y"}) or (fams == {"ctrl", "shift"} and trigger == "z"):
+                return ButtonBehavior(
+                    kind="mod_hold_repeat",
+                    mods=tuple(mods),
+                    trigger=trigger,
+                    delay_s=0.48,
+                    interval_s=0.16,
+                    badge="长按连撤",
+                    detail="短按撤销/重做一步，长按 0.48 秒后匀速连续撤销/重做",
+                )
+
+    return ButtonBehavior(
+        kind="tap_once",
+        badge="单次防误触",
+        detail="组合快捷键触发一次，长按不连发，避免误关闭或反复开关",
+    )
+
+
+def describe_button_mappings_behavior(mappings: Dict[str, List[str]]) -> Dict[str, Dict[str, str]]:
+    """Return UI-friendly long-press behavior metadata for every mapped button token."""
+    out: Dict[str, Dict[str, str]] = {}
+    for tok, keys in mappings.items():
+        beh = classify_button_behavior(keys)
+        out[tok] = {"kind": beh.kind, "badge": beh.badge, "detail": beh.detail}
+    return out
 
 INPUT_KEYBOARD = 1
 KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -237,16 +481,102 @@ def _build_key_input(vk: int, is_up: bool):
 class InputInjector:
     """Thread-safe SendInput dispatcher that guarantees held modifiers are always released."""
 
-    def __init__(self, logger: Optional[logging.Logger] = None, sticky_timeout_s: float = 1.4) -> None:
+    def __init__(
+        self,
+        logger: Optional[logging.Logger] = None,
+        sticky_timeout_s: float = 1.4,
+        repeat_scale: float = 1.0,
+        max_repeat_s: float = 30.0,
+    ) -> None:
         self.logger = logger or logging.getLogger("misay.input")
         self._lock = threading.Lock()
         self._held_voice_keys: List[str] = []
         self._held_button_keys: Dict[str, List[str]] = {}
         self._sticky_timeout_s: float = float(sticky_timeout_s)
+        self._repeat_scale: float = max(0.01, float(repeat_scale))
+        self._max_repeat_s: float = max(0.05, float(max_repeat_s))
+        self._repeat_stops: Dict[str, threading.Event] = {}
+        self._sticky_repeat_tokens: Set[str] = set()
         self._sticky_modifiers: List[str] = []
         self._sticky_timer: Optional[threading.Timer] = None
         self._sticky_gen: int = 0
         self.paused: bool = False
+
+    def _stop_repeat_locked(self, token: str) -> None:
+        stop_evt = self._repeat_stops.pop(token, None)
+        if stop_evt is not None:
+            stop_evt.set()
+        self._sticky_repeat_tokens.discard(token)
+
+    def _stop_all_repeats_locked(self) -> None:
+        for stop_evt in list(self._repeat_stops.values()):
+            stop_evt.set()
+        self._repeat_stops.clear()
+        self._sticky_repeat_tokens.clear()
+
+    def _release_button_keys_locked(self, token: str) -> Optional[List[str]]:
+        held = self._held_button_keys.pop(token, None)
+        if held:
+            for k in reversed(held):
+                self._send_key(k, True)
+        return held
+
+    def _start_repeat_locked(
+        self,
+        token: str,
+        delay_s: float,
+        interval_s: float,
+        tick_locked_fn: Callable[[], bool],
+        sticky_bound: bool = False,
+    ) -> None:
+        self._stop_repeat_locked(token)
+        stop_evt = threading.Event()
+        self._repeat_stops[token] = stop_evt
+        if sticky_bound:
+            self._sticky_repeat_tokens.add(token)
+        d = delay_s * self._repeat_scale
+        iv = interval_s * self._repeat_scale
+        t = threading.Thread(
+            target=self._repeat_worker,
+            args=(token, stop_evt, d, iv, tick_locked_fn),
+            name=f"misay-repeat-{token}",
+            daemon=True,
+        )
+        t.start()
+
+    def _repeat_worker(
+        self,
+        token: str,
+        stop_evt: threading.Event,
+        delay_s: float,
+        interval_s: float,
+        tick_locked_fn: Callable[[], bool],
+    ) -> None:
+        started = time.monotonic()
+        if stop_evt.wait(delay_s):
+            return
+        while not stop_evt.is_set():
+            if (time.monotonic() - started) >= self._max_repeat_s:
+                self.logger.warning(
+                    "Repeat watchdog: token=%s exceeded %.1fs; releasing",
+                    token,
+                    self._max_repeat_s,
+                )
+                self.on_button_release(token)
+                return
+            with self._lock:
+                if (
+                    stop_evt.is_set()
+                    or self.paused
+                    or self._repeat_stops.get(token) is not stop_evt
+                ):
+                    return
+                keep_going = tick_locked_fn()
+                if not keep_going:
+                    self._stop_repeat_locked(token)
+                    return
+            if stop_evt.wait(interval_s):
+                return
 
     def _arm_sticky_timer_locked(self) -> None:
         if self._sticky_timer is not None:
@@ -263,6 +593,10 @@ class InputInjector:
             self._sticky_timer.cancel()
             self._sticky_timer = None
         self._sticky_gen += 1
+        for tok in list(self._sticky_repeat_tokens):
+            self._stop_repeat_locked(tok)
+            self._release_button_keys_locked(tok)
+        self._sticky_repeat_tokens.clear()
         if self._sticky_modifiers:
             self.logger.info("Sticky combo released (%s): %s", reason, self._sticky_modifiers)
             for k in reversed(self._sticky_modifiers):
@@ -316,6 +650,9 @@ class InputInjector:
         with self._lock:
             if self._sticky_modifiers:
                 self._release_sticky_locked("voice_start")
+            self._stop_all_repeats_locked()
+            for tok in list(self._held_button_keys.keys()):
+                self._release_button_keys_locked(tok)
         mode = preset.get("mode", "audio_only")
         keys = list(preset.get("keys") or [])
         if mode == "audio_only" or not keys:
@@ -354,11 +691,15 @@ class InputInjector:
         if not keys:
             return
 
-        sticky = parse_sticky_action(keys)
+        beh = classify_button_behavior(keys)
+        if beh.kind == "none":
+            return
+
         release_pause = False
         with self._lock:
-            if sticky is not None:
-                mods, trigger = sticky
+            if beh.kind == "sticky":
+                mods = list(beh.mods)
+                trigger = beh.trigger
                 if self._sticky_modifiers and self._sticky_modifiers != mods:
                     self._release_sticky_locked("switch_sticky")
                 if not self._sticky_modifiers:
@@ -368,6 +709,17 @@ class InputInjector:
                     self.logger.info("Sticky combo started: mods=%s trigger=%s", self._sticky_modifiers, trigger)
                 self._tap_single_locked(trigger)
                 self._arm_sticky_timer_locked()
+
+                def _sticky_tick() -> bool:
+                    if self._sticky_modifiers != mods:
+                        return False
+                    self._tap_single_locked(trigger, hold_ms=15)
+                    self._arm_sticky_timer_locked()
+                    return True
+
+                self._start_repeat_locked(
+                    token, beh.delay_s, beh.interval_s, _sticky_tick, sticky_bound=True
+                )
                 return
 
             if self._sticky_modifiers:
@@ -375,13 +727,31 @@ class InputInjector:
                     self._release_sticky_locked("confirm_key")
                     return
                 if len(keys) == 1 and keys[0].lower() in STICKY_CANCEL_KEYS:
+                    for tok in list(self._sticky_repeat_tokens):
+                        self._stop_repeat_locked(tok)
+                        self._release_button_keys_locked(tok)
+                    self._sticky_repeat_tokens.clear()
                     self._tap_single_locked(keys[0])
                     self._release_sticky_locked("cancel_key")
                     return
                 if len(keys) == 1 and keys[0].lower() in STICKY_NAV_KEYS:
-                    if self._send_key(keys[0], False):
-                        self._held_button_keys[token] = [keys[0]]
-                    self._arm_sticky_timer_locked()
+                    nav_key = keys[0].lower()
+                    self._stop_repeat_locked(token)
+                    self._release_button_keys_locked(token)
+                    if self._send_key(nav_key, False):
+                        self._held_button_keys[token] = [nav_key]
+                        self._arm_sticky_timer_locked()
+
+                        def _nav_tick() -> bool:
+                            if not self._sticky_modifiers or token not in self._held_button_keys:
+                                return False
+                            self._send_key(nav_key, False)
+                            self._arm_sticky_timer_locked()
+                            return True
+
+                        self._start_repeat_locked(
+                            token, 0.35, 0.14, _nav_tick, sticky_bound=True
+                        )
                     return
                 self._release_sticky_locked("other_key")
                 release_pause = True
@@ -389,25 +759,81 @@ class InputInjector:
         if release_pause:
             time.sleep(0.02)
 
-        if len(keys) == 1:
-            with self._lock:
-                if self._send_key(keys[0], False):
-                    self._held_button_keys[token] = [keys[0]]
-        else:
-            self.tap_combo(keys)
+        if beh.kind == "tap_once":
+            if not self.paused:
+                self.tap_combo(keys)
+            return
+
+        with self._lock:
+            if self.paused:
+                return
+            self._stop_repeat_locked(token)
+            self._release_button_keys_locked(token)
+
+            if beh.kind == "hold_once":
+                if self._send_key(beh.trigger, False):
+                    self._held_button_keys[token] = [beh.trigger]
+                return
+
+            if beh.kind == "hold_repeat":
+                if self._send_key(beh.trigger, False):
+                    self._held_button_keys[token] = [beh.trigger]
+                    trig = beh.trigger
+
+                    def _hold_tick() -> bool:
+                        if token not in self._held_button_keys:
+                            return False
+                        self._send_key(trig, False)
+                        return True
+
+                    self._start_repeat_locked(token, beh.delay_s, beh.interval_s, _hold_tick)
+                return
+
+            if beh.kind == "tap_repeat":
+                trig = beh.trigger
+                self._tap_single_locked(trig, hold_ms=15)
+
+                def _tap_tick() -> bool:
+                    self._tap_single_locked(trig, hold_ms=15)
+                    return True
+
+                self._start_repeat_locked(token, beh.delay_s, beh.interval_s, _tap_tick)
+                return
+
+            if beh.kind == "mod_hold_repeat":
+                pressed_mods: List[str] = []
+                for m in beh.mods:
+                    if self._send_key(m, False):
+                        pressed_mods.append(m)
+                if pressed_mods:
+                    self._held_button_keys[token] = pressed_mods
+                trig = beh.trigger
+                self._tap_single_locked(trig, hold_ms=15)
+                if pressed_mods:
+                    def _mod_tick() -> bool:
+                        if token not in self._held_button_keys:
+                            return False
+                        self._tap_single_locked(trig, hold_ms=15)
+                        return True
+
+                    self._start_repeat_locked(token, beh.delay_s, beh.interval_s, _mod_tick)
+                return
 
     def on_button_release(self, token: str) -> None:
         with self._lock:
-            held = self._held_button_keys.pop(token, None)
-            if held:
-                for k in reversed(held):
-                    self._send_key(k, True)
-                if self._sticky_modifiers and len(held) == 1 and held[0].lower() in STICKY_NAV_KEYS:
-                    self._arm_sticky_timer_locked()
+            was_sticky_token = token in self._sticky_repeat_tokens
+            self._stop_repeat_locked(token)
+            held = self._release_button_keys_locked(token)
+            if self._sticky_modifiers and (
+                was_sticky_token
+                or (held and len(held) == 1 and held[0].lower() in STICKY_NAV_KEYS)
+            ):
+                self._arm_sticky_timer_locked()
 
     def release_all_held(self) -> None:
         with self._lock:
             self._release_sticky_locked("release_all_held")
+            self._stop_all_repeats_locked()
             for k in reversed(self._held_voice_keys):
                 self._send_key(k, True)
             self._held_voice_keys.clear()
