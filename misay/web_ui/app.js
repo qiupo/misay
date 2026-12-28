@@ -452,6 +452,14 @@
     pairBadge.textContent = pairedOk ? "已连接" : (appState.bond_exists ? "已配对（待唤醒）" : "未配对");
     document.getElementById("wiz-pair-details").textContent =
       `目标遥控器：${appState.config.target_address || "未绑定（将自动扫描小米遥控器）"} · 配对密钥：${appState.bond_exists ? "已保存" : "无"} · 状态：${STATUS_TEXT[ble.status] || ble.status}`;
+
+    const plgEl = document.getElementById("plugins-summary");
+    if (plgEl && appState.plugins) {
+      const fw = (appState.plugins.firmware || []).map((p) => `${p.name}(${p.source === "user" ? "用户" : "内置"})`).join("、");
+      const rm = (appState.plugins.remotes || []).map((p) => `${p.name}(${p.source === "user" ? "用户" : "内置"})`).join("、");
+      const errs = appState.plugins.errors || [];
+      plgEl.textContent = `固件插件：${fw || "无"} ｜ 遥控器插件：${rm || "无"}${errs.length ? ` ｜ ⚠ 加载失败 ${errs.length} 个` : ""}`;
+    }
   }
 
   function renderLiveState() {
@@ -760,6 +768,28 @@
   document.getElementById("btn-refresh-logs").addEventListener("click", refreshLogs);
   document.getElementById("btn-open-datadir").addEventListener("click", () => {
     api("/api/actions/open-data-dir", { method: "POST" }).catch(() => {});
+  });
+  document.getElementById("btn-open-pluginsdir").addEventListener("click", () => {
+    api("/api/actions/open-plugins-dir", { method: "POST" }).catch(() => {});
+  });
+  document.getElementById("btn-copy-diagnostics").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/diagnostics");
+      const text = r.markdown || "";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      showToast("已复制脱敏 AI 硬件诊断报告，可直接粘贴给你的 AI");
+    } catch (err) {
+      showToast(`生成诊断报告失败：${err.message}`);
+    }
   });
 
   // SSE stream

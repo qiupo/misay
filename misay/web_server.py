@@ -26,8 +26,10 @@ from misay.paths import (
     get_icon_path,
     get_log_path,
     get_runtime_path,
+    get_user_plugins_dir,
     resource_path,
 )
+from misay.plugins.loader import describe_plugins
 from misay.proc_utils import popen_hidden
 
 
@@ -241,6 +243,7 @@ class ControlPanelServer:
         data["presets"] = VOICE_PRESETS
         data["mic_modes"] = MIC_MODES
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
+        data["plugins"] = describe_plugins()
         data["vbcable"] = self._cached_vbcable
         data["dongles"] = self._cached_dongles
         data["data_dir"] = str(get_data_dir())
@@ -369,6 +372,14 @@ class ControlPanelServer:
                     if lp.exists():
                         lines = lp.read_text(encoding="utf-8", errors="replace").splitlines()[-150:]
                     self._send_json(200, {"lines": lines, "path": str(lp)})
+                    return
+
+                if path == "/api/diagnostics":
+                    from misay.diagnostics import collect_diagnostics, format_ai_diagnostic_markdown
+
+                    ble_st = srv.ble_bridge.state if srv.ble_bridge is not None else None
+                    diag = collect_diagnostics(srv.config, ble_state=ble_st)
+                    self._send_json(200, {"data": diag, "markdown": format_ai_diagnostic_markdown(diag)})
                     return
 
                 if path == "/api/events":
@@ -550,6 +561,13 @@ class ControlPanelServer:
                     if sys.platform == "win32":
                         os.startfile(str(get_data_dir()))  # type: ignore[attr-defined]
                     self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/actions/open-plugins-dir":
+                    pdir = get_user_plugins_dir()
+                    if sys.platform == "win32":
+                        os.startfile(str(pdir))  # type: ignore[attr-defined]
+                    self._send_json(200, {"ok": True, "path": str(pdir)})
                     return
 
                 if path == "/api/setup/dongles":

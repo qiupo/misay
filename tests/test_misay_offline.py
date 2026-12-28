@@ -270,6 +270,11 @@ class TestWebServerAPI(unittest.TestCase):
                 self.assertTrue(mode_res2["ok"])
                 self.assertEqual(cfg.mic_mode, "toggle")
                 self.assertEqual(applied["count"], 2)
+
+                diag_res = call("/api/diagnostics")
+                self.assertIn("markdown", diag_res)
+                self.assertIn("Misay 硬件诊断报告", diag_res["markdown"])
+                self.assertNotIn("C:\\Users\\Administrator", diag_res["markdown"])
             finally:
                 srv.stop()
                 ws_mod.save_config = orig_save
@@ -307,6 +312,78 @@ class TestToggleKeyMachine(unittest.TestCase):
         self.assertIsNone(m.on_event("up", 12.1))
         m.mark_stopped(12.35)
         self.assertEqual(m.phase, "idle")
+
+
+class TestPluginsAndDiagnostics(unittest.TestCase):
+    def test_plugin_loader_priority_and_error_isolation(self):
+        from misay.plugins.loader import describe_plugins, load_firmware_providers, load_remote_profiles
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fw_dir = root / "firmware"
+            rm_dir = root / "remotes"
+            fw_dir.mkdir(parents=True)
+            rm_dir.mkdir(parents=True)
+
+            # Valid overriding firmware plugin
+            (fw_dir / "custom_bt.py").write_text(
+                "from misay.plugins.firmware.base import FirmwareProvider\n"
+                "class CustomBT(FirmwareProvider):\n"
+                "    name = 'custom_bt'\n"
+                "    priority = 10\n"
+                "    def matches(self, info): return info.company_identifier == 0x1234\n"
+                "    async def ensure_loaded(self, host, info, ctx): return 'uploaded'\n",
+                encoding="utf-8",
+            )
+            # Broken plugin must NOT crash loader
+            (fw_dir / "broken_bt.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+            # Underscore file must be ignored
+            (fw_dir / "_ignored.py").write_text("raise RuntimeError('should_ignore')\n", encoding="utf-8")
+
+            # Valid overriding remote plugin
+            (rm_dir / "custom_remote.py").write_text(
+                "from misay.plugins.remotes.base import RemoteProfile\n"
+                "class CustomRemote(RemoteProfile):\n"
+                "    name = 'custom_remote'\n"
+                "    priority = 20\n"
+                "    def get_mic_enable_payload(self, enable): return 4, b'\\x01'\n"
+                "    def parse_voice_control(self, rid, raw): return None\n"
+                "    def extract_audio_frame(self, rid, raw, pending_20b): return None\n"
+                "    def parse_non_voice_keys(self, rid, rtype, raw): return None\n",
+                encoding="utf-8",
+            )
+
+            fws = load_firmware_providers(user_dir=root)
+            rms = load_remote_profiles(user_dir=root)
+            self.assertEqual(fws[0].name, "custom_bt")
+            self.assertEqual(fws[0].source, "user")
+            self.assertEqual(rms[0].name, "custom_remote")
+            info = describe_plugins(user_dir=root)
+            self.assertEqual(len(info["errors"]), 1)
+            self.assertEqual(info["errors"][0]["file"], "broken_bt.py")
+
+    def test_xiaomi_4s_profile_protocol(self):
+        from misay.plugins.remotes.xiaomi_4s_hid_msbc import Xiaomi4SHidMsbcProfile
+
+        prof = Xiaomi4SHidMsbcProfile()
+        rid, payload = prof.get_mic_enable_payload(True)
+        self.assertEqual(rid, 4)
+        self.assertEqual(len(payload), 20)
+        self.assertEqual(payload[:5], bytes([0, 0, 0, 0x80, 1]))
+        self.assertEqual(prof.parse_voice_control(5, b"\x01"), "down")
+        self.assertEqual(prof.parse_voice_control(5, b"\x00"), "up")
+        grp, toks, vdown = prof.parse_non_voice_keys(1, 1, bytes([0, 0, 0x3E, 0, 0, 0, 0, 0]))
+        self.assertEqual((grp, toks, vdown), ("kbd", set(), True))
+        grp2, toks2, _ = prof.parse_non_voice_keys(241, 1, bytes([1 << 7, 0, 0]))
+        self.assertEqual((grp2, toks2), ("cc", {"cc:0x00E9"}))
+
+    def test_diagnostics_redacts_windows_username(self):
+        from misay.diagnostics import redact_text
+
+        self.assertEqual(
+            redact_text(r"Failed C:\Users\Alice\AppData\Local\Misay\plugins\x.py"),
+            r"Failed C:\Users\<USER>\AppData\Local\Misay\plugins\x.py",
+        )
 
 
 if __name__ == "__main__":

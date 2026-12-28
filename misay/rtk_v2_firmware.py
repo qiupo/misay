@@ -280,55 +280,47 @@ async def ensure_rtl8851b_firmware(host, fw_path: str, logger: logging.Logger) -
 
 
 async def ensure_controller_firmware(host, fw_path: str, logger: logging.Logger) -> str:
-    """Ensure cold-boot firmware is loaded for RTL8851BU, other Realtek chips, or Intel controllers."""
+    """Dispatch controller firmware initialization to the highest-priority matching plugin."""
     from bumble import hci
     from misay.paths import get_data_dir
+    from misay.plugins.firmware.base import ControllerVersionInfo, FirmwareContext
+    from misay.plugins.loader import load_firmware_providers
 
     ver_resp = await host.send_command(
         hci.HCI_Read_Local_Version_Information_Command(),
         check_result=False,
     )
     vrp = ver_resp.return_parameters
-    lmp_sub = vrp.lmp_subversion
-    company = vrp.company_identifier
+    info = ControllerVersionInfo(
+        hci_version=int(vrp.hci_version),
+        hci_subversion=int(vrp.hci_subversion),
+        lmp_version=int(vrp.lmp_version),
+        lmp_subversion=int(vrp.lmp_subversion),
+        company_identifier=int(vrp.company_identifier),
+    )
+    ctx = FirmwareContext(
+        firmware_path=fw_path,
+        cache_dir=get_data_dir() / "firmware" / "rtk",
+        logger=logger,
+    )
 
-    if lmp_sub == RTL_ROM_LMP_8851B:
-        candidate = Path(fw_path) if fw_path else Path("")
-        if not candidate.is_file():
-            cache_dir = get_data_dir() / "firmware" / "rtk"
-            harvest_driverstore_rtk_firmwares(cache_dir)
-            alt = cache_dir / "rtl8851b_bt_fw_rom_patch.dat"
-            if alt.is_file():
-                fw_path = str(alt)
-        return await ensure_rtl8851b_firmware(host, fw_path, logger)
-
-    if company == REALTEK_COMPANY_ID:
+    for provider in load_firmware_providers():
         try:
-            cache_dir = get_data_dir() / "firmware" / "rtk"
-            harvest_driverstore_rtk_firmwares(cache_dir)
-            os.environ.setdefault("BUMBLE_RTK_FIRMWARE_DIR", str(cache_dir))
-            from bumble.drivers import rtk as bumble_rtk
-
-            drv = await bumble_rtk.Driver.for_host(host)
-            if drv is not None:
-                logger.info("Initializing Realtek controller via bumble.drivers.rtk (lmp_sub=0x%04X)", lmp_sub)
-                await drv.init_controller()
-                return "uploaded"
+            if provider.matches(info):
+                logger.info(
+                    "Running firmware plugin '%s' (%s) for company=0x%04X lmp_sub=0x%04X",
+                    provider.name,
+                    provider.source,
+                    info.company_identifier,
+                    info.lmp_subversion,
+                )
+                return await provider.ensure_loaded(host, info, ctx)
         except Exception as exc:
-            logger.warning("bumble.drivers.rtk init skipped/failed: %r", exc)
-        return "already_loaded"
+            logger.warning("Firmware plugin '%s' failed: %r", provider.name, exc)
 
-    if company == INTEL_COMPANY_ID:
-        try:
-            from bumble.drivers import intel as bumble_intel
-
-            drv = await bumble_intel.Driver.for_host(host)
-            if drv is not None:
-                logger.info("Initializing Intel controller via bumble.drivers.intel (lmp_sub=0x%04X)", lmp_sub)
-                await drv.init_controller()
-                return "uploaded"
-        except Exception as exc:
-            logger.warning("bumble.drivers.intel init skipped/failed: %r", exc)
-        return "already_loaded"
-
+    logger.info(
+        "No matching firmware plugin for company=0x%04X lmp_sub=0x%04X; continuing as warm/ROM-less",
+        info.company_identifier,
+        info.lmp_subversion,
+    )
     return "already_loaded"

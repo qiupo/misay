@@ -136,7 +136,7 @@ def main() -> int:
     iss = ROOT / "packaging" / "misay_installer.iss"
     subprocess.check_call([str(iscc), str(iss)], cwd=str(ROOT))
 
-    installer = DIST_DIR / "Misay-Setup-0.3.2.exe"
+    installer = DIST_DIR / "Misay-Setup-0.4.0.exe"
     if not installer.exists():
         raise FileNotFoundError(f"Expected installer missing: {installer}")
     print(f"BUILD_SUCCESS: {installer} ({installer.stat().st_size:,} bytes)")

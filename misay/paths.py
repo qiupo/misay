@@ -58,6 +58,18 @@ def get_audio_backup_path() -> Path:
     return get_data_dir() / "audio_defaults_backup.json"
 
 
+def get_user_plugins_dir(kind: str = "") -> Path:
+    """Return %LOCALAPPDATA%\\Misay\\plugins[/<kind>] and ensure subdirs exist."""
+    base = get_data_dir() / "plugins"
+    (base / "firmware").mkdir(parents=True, exist_ok=True)
+    (base / "remotes").mkdir(parents=True, exist_ok=True)
+    if kind:
+        sub = base / kind
+        sub.mkdir(parents=True, exist_ok=True)
+        return sub
+    return base
+
+
 def get_default_firmware_path() -> Path:
     candidates = [
         resource_path("resources", "rtl8851b_bt_fw_rom_patch.dat"),

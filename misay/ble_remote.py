@@ -21,9 +21,10 @@ from bumble.keys import JsonKeyStore
 from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.transport import open_transport
 
-from misay.audio_bridge import H2_SEQ, MSBC_SYNCWORD, VirtualMicBridge
+from misay.audio_bridge import H2_SEQ, VirtualMicBridge
 from misay.config import MisayConfig, save_config
-from misay.input_injector import InputInjector, decode_consumer_report
+from misay.input_injector import InputInjector
+from misay.plugins.loader import load_remote_profiles
 from misay.proc_utils import run_hidden
 from misay.rtk_v2_firmware import ensure_controller_firmware
 from misay import winusb_manager
@@ -142,6 +143,14 @@ class BleRemoteBridge:
         self.on_raw_key = on_raw_key
         self.logger = logger or logging.getLogger("misay.ble")
         self.state = RemoteState()
+        self.remote_profiles = load_remote_profiles()
+        self.active_profile = self.remote_profiles[0]
+        self.logger.info(
+            "Loaded %d remote profile(s); active='%s' (%s)",
+            len(self.remote_profiles),
+            self.active_profile.name,
+            self.active_profile.source,
+        )
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop_event: Optional[asyncio.Event] = None
@@ -380,14 +389,18 @@ class BleRemoteBridge:
         def on_adv(adv):
             addr_bare = str(adv.address).upper().split("/")[0]
             name = _ad_name(adv)
-            name_low = name.lower()
-            addr_match = bool(target_addr) and (addr_bare == target_addr)
-            name_match = any(kw in name_low for kw in TARGET_NAME_KEYWORDS)
-            is_match = addr_match or name_match
+            is_match = any(
+                prof.match_advertisement(addr_bare, name, target_addr)
+                for prof in self.remote_profiles
+            )
             if is_match and adv.is_connectable and not found_event.is_set():
                 found["addr"] = adv.address
                 found["name"] = name
                 found["rssi"] = adv.rssi
+                found["profile"] = next(
+                    (p for p in self.remote_profiles if p.match_advertisement(addr_bare, name, target_addr)),
+                    self.active_profile,
+                )
                 found_event.set()
 
         self._set_state(status="scanning")
@@ -425,6 +438,9 @@ class BleRemoteBridge:
         if found is None:
             return
 
+        profile = found.get("profile") or self.active_profile
+        self.active_profile = profile
+        hid_svc_uuid = UUID.from_16_bits(profile.hid_service_uuid)
         self._set_state(status="connecting", device_name=found.get("name", ""))
         connection = await device.connect(
             found["addr"],
@@ -504,9 +520,9 @@ class BleRemoteBridge:
                             except Exception as exc:
                                 self.logger.warning("Battery read err: %r", exc)
 
-            hid_svcs = [s for s in services if s.uuid == HID_SERVICE_UUID]
+            hid_svcs = [s for s in services if s.uuid == hid_svc_uuid]
             if not hid_svcs:
-                raise RuntimeError("0x1812 HID service not found on remote")
+                raise RuntimeError(f"0x{profile.hid_service_uuid:04X} HID service not found on remote")
 
             hid_chars = await peer.discover_characteristics(service=hid_svcs[0])
             report_chars = []
@@ -527,7 +543,7 @@ class BleRemoteBridge:
                         except Exception:
                             pass
                 has_cccd = any(d.type == UUID.from_16_bits(0x2902) for d in descs)
-                if rid == HID_MSBC_ENABLE_REPORT and (
+                if rid == profile.mic_enable_report_id and (
                     ch.properties & Characteristic.Properties.WRITE
                     or ch.properties & Characteristic.Properties.WRITE_WITHOUT_RESPONSE
                 ):
@@ -556,13 +572,12 @@ class BleRemoteBridge:
                 "last_seq_byte": None,
             }
             pending_20b = {}
-            prev_kbd: Set[int] = set()
-            prev_cc: Set[int] = set()
+            prev_tokens_by_group = {}
 
             async def write_report4(enable: bool, reason: str) -> None:
                 if report4_char is None:
                     return
-                cmd = bytes([0, 0, 0, 0x80, 1 if enable else 0] + [0] * 15)
+                _, cmd = profile.get_mic_enable_payload(enable)
                 try:
                     await peer.write_value(report4_char, cmd, with_response=True)
                     voice_state["mic_enabled"] = enable
@@ -791,52 +806,47 @@ class BleRemoteBridge:
             def make_cb(rid: Optional[int], rtype: Optional[int]):
                 def cb(value: bytes) -> None:
                     raw = bytes(value)
-                    # Voice control report (rid=5)
-                    if rid == HID_MSBC_CONTROL_REPORT and raw:
+                    # Voice control report (delegated to active RemoteProfile plugin)
+                    vc_kind = profile.parse_voice_control(rid, raw)
+                    if vc_kind is not None:
                         if self.config.log_raw_keys or self.inspect_keys:
-                            self.logger.info("VOICE_CTRL rid=5 val=0x%02X mode=%s phase=%s", raw[0], self.config.mic_mode, toggle_machine.phase)
-                        if raw[0] == 1:
-                            on_voice_event("down", "report5_01", from_report5=True)
-                        elif raw[0] == 0:
-                            on_voice_event("up", "report5_00", from_report5=True)
+                            self.logger.info(
+                                "VOICE_CTRL rid=%s val=%s kind=%s mode=%s phase=%s",
+                                rid,
+                                raw[:4].hex(" "),
+                                vc_kind,
+                                self.config.mic_mode,
+                                toggle_machine.phase,
+                            )
+                        on_voice_event(vc_kind, f"report{rid}_{vc_kind}", from_report5=True)
                         return
 
-                    # mSBC audio reports (direct 60B or 3x20B fallback across 6/7/8)
-                    if rid in HID_MSBC_AUDIO_REPORTS or (len(raw) >= 59 and raw[0] == 0x01 and raw[2] == MSBC_SYNCWORD):
-                        if len(raw) >= 59 and raw[0] == 0x01 and raw[1] in H2_SEQ and raw[2] == MSBC_SYNCWORD:
-                            handle_audio_frame(raw[:60])
-                        elif rid in HID_MSBC_AUDIO_REPORTS and len(raw) == 20:
-                            if rid == 6:
-                                pending_20b.clear()
-                                pending_20b[6] = raw
-                            elif rid == 7 and 6 in pending_20b:
-                                pending_20b[7] = raw
-                            elif rid == 8 and 6 in pending_20b and 7 in pending_20b:
-                                frame = pending_20b[6] + pending_20b[7] + raw
-                                pending_20b.clear()
-                                if frame[0] == 0x01 and frame[1] in H2_SEQ and frame[2] == MSBC_SYNCWORD:
-                                    handle_audio_frame(frame)
-                            else:
-                                pending_20b.clear()
+                    # Audio frame extraction (direct 60B or 3x20B reassembly)
+                    audio_frame = profile.extract_audio_frame(rid, raw, pending_20b)
+                    if audio_frame is not None:
+                        handle_audio_frame(audio_frame)
                         return
 
-                    # Standard keyboard HID report (rid=1)
-                    if rid == 1 or (rtype == 1 and len(raw) == 8):
-                        cur_all = {u for u in raw[2:] if u != 0}
-                        voice_down = KBD_VOICE_USAGE in cur_all
-                        if voice_down:
-                            on_voice_event("down", "kbd_0x3E", from_report5=False)
-                        elif len(cur_all) == 0 and (voice_state["physical_down"] or (self.config.mic_mode == "toggle" and toggle_machine.phase == "starting_hold")):
-                            on_voice_event("up", "kbd_release", from_report5=False)
+                    # Non-voice HID keys (Keyboard / Consumer Control)
+                    parsed = profile.parse_non_voice_keys(rid, rtype, raw)
+                    if parsed is not None:
+                        group_key, cur_tokens, voice_down = parsed
+                        if group_key == "kbd":
+                            if voice_down:
+                                on_voice_event("down", "kbd_voice", from_report5=False)
+                            elif not cur_tokens and (
+                                voice_state["physical_down"]
+                                or (self.config.mic_mode == "toggle" and toggle_machine.phase == "starting_hold")
+                            ):
+                                on_voice_event("up", "kbd_release", from_report5=False)
 
-                        cur_non_voice = {u for u in cur_all if u != KBD_VOICE_USAGE}
-                        pressed = cur_non_voice - prev_kbd
-                        released = prev_kbd - cur_non_voice
-                        prev_kbd.clear()
-                        prev_kbd.update(cur_non_voice)
+                        prev_tokens = prev_tokens_by_group.setdefault(group_key, set())
+                        pressed = cur_tokens - prev_tokens
+                        released = prev_tokens - cur_tokens
+                        prev_tokens.clear()
+                        prev_tokens.update(cur_tokens)
 
-                        for u in sorted(pressed):
-                            tok = f"kbd:0x{u:02X}"
+                        for tok in sorted(pressed):
                             if self.config.log_raw_keys or self.inspect_keys:
                                 self.logger.info("KEY_DOWN %s raw=%s", tok, raw.hex(" "))
                             self._set_state(last_key_event=f"down:{tok}")
@@ -849,40 +859,9 @@ class BleRemoteBridge:
                                         self.config.button_mappings,
                                     )
                                 )
-                        for u in sorted(released):
-                            tok = f"kbd:0x{u:02X}"
+                        for tok in sorted(released):
                             if self.config.log_raw_keys or self.inspect_keys:
                                 self.logger.info("KEY_UP   %s", tok)
-                            self._emit_raw_key(tok, False, "")
-                            if not self.inspect_keys and self.config.enable_key_mapping:
-                                self.input_injector.on_button_release(tok)
-                        return
-
-                    # Consumer Control report (rid=241 / 0xF1)
-                    if rid == HID_CONSUMER_REPORT:
-                        cur_cc = decode_consumer_report(raw)
-                        pressed = cur_cc - prev_cc
-                        released = prev_cc - cur_cc
-                        prev_cc.clear()
-                        prev_cc.update(cur_cc)
-                        for u in sorted(pressed):
-                            tok = f"cc:0x{u:04X}"
-                            if self.config.log_raw_keys or self.inspect_keys:
-                                self.logger.info("CC_DOWN  %s raw=%s", tok, raw.hex(" "))
-                            self._set_state(last_key_event=f"down:{tok}")
-                            self._emit_raw_key(tok, True, raw.hex(" "))
-                            if not self.inspect_keys and self.config.enable_key_mapping:
-                                asyncio.create_task(
-                                    asyncio.to_thread(
-                                        self.input_injector.on_button_press,
-                                        tok,
-                                        self.config.button_mappings,
-                                    )
-                                )
-                        for u in sorted(released):
-                            tok = f"cc:0x{u:04X}"
-                            if self.config.log_raw_keys or self.inspect_keys:
-                                self.logger.info("CC_UP    %s", tok)
                             self._emit_raw_key(tok, False, "")
                             if not self.inspect_keys and self.config.enable_key_mapping:
                                 self.input_injector.on_button_release(tok)

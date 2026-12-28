@@ -1,6 +1,6 @@
-; Inno Setup 7 script for Misay 小米遥控器语音桥 v0.3.2
+; Inno Setup 7 script for Misay 小米遥控器语音桥 v0.4.0
 #define MyAppName "Misay 小米遥控器语音桥"
-#define MyAppVersion "0.3.2"
+#define MyAppVersion "0.4.0"
 #define MyAppExeName "Misay.exe"
 
 [Setup]

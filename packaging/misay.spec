@@ -9,6 +9,8 @@ ROOT = Path(SPECPATH).resolve().parent
 
 datas = [
     (str(ROOT / "misay" / "web_ui"), "misay/web_ui"),
+    (str(ROOT / "misay" / "plugins" / "firmware" / "_template.py"), "misay/plugins/firmware"),
+    (str(ROOT / "misay" / "plugins" / "remotes" / "_template.py"), "misay/plugins/remotes"),
     (str(ROOT / "resources" / "VBCABLE_Driver_Pack45.zip"), "resources"),
     (str(ROOT / "resources" / "rtl8851b_bt_fw_rom_patch.dat"), "resources"),
     (str(ROOT / "resources" / "misay.ico"), "resources"),
@@ -26,7 +28,9 @@ hiddenimports = [
     "misay.audio_policy",
     "misay.proc_utils",
     "misay.paths",
+    "misay.diagnostics",
 ]
+hiddenimports += collect_submodules("misay.plugins")
 
 # Bundle libusb-1.0.dll directly from libusb_package
 try:

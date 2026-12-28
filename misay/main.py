@@ -297,6 +297,8 @@ def main(argv=None) -> int:
     parser.add_argument("--install-autostart", action="store_true", help="Create Scheduled Task MisayRemoteBridge")
     parser.add_argument("--remove-autostart", action="store_true", help="Delete Scheduled Task MisayRemoteBridge")
     parser.add_argument("--autostart-status", action="store_true", help="Print autostart Scheduled Task status")
+    parser.add_argument("--diagnose", action="store_true", help="Print privacy-safe AI diagnostic Markdown report")
+    parser.add_argument("--diagnose-out", type=str, default="", help="Write diagnostic Markdown report to file")
     args = parser.parse_args(argv)
 
     if args.autostart_status:
@@ -311,12 +313,25 @@ def main(argv=None) -> int:
         print("AUTOSTART_REMOVED")
         return 0
 
-    console_mode = args.headless or args.test_loopback or (args.inspect_keys is not None)
+    console_mode = args.headless or args.test_loopback or args.diagnose or bool(args.diagnose_out) or (args.inspect_keys is not None)
     migrated = migrate_legacy_data_dir()
     logger = setup_logging(console=console_mode)
     if migrated:
         logger.info("Migrated legacy data files to %s: %s", get_data_dir(), migrated)
     cfg = load_config(get_config_path())
+    from misay.paths import get_user_plugins_dir
+    get_user_plugins_dir()
+
+    if args.diagnose or args.diagnose_out:
+        from misay.diagnostics import collect_diagnostics, format_ai_diagnostic_markdown
+
+        md = format_ai_diagnostic_markdown(collect_diagnostics(cfg))
+        if args.diagnose_out:
+            Path(args.diagnose_out).write_text(md, encoding="utf-8")
+            print(f"WROTE_DIAGNOSTICS: {args.diagnose_out}")
+        else:
+            print(md)
+        return 0
 
     if args.test_loopback:
         return run_loopback_test(cfg, logger)
