@@ -728,7 +728,8 @@
       dList.appendChild(empty);
     } else {
       dongles.forEach((d) => {
-        const isInUseOk = d.is_winusb && (d.open_rw_ok || (bleActive && d.instance_id.toUpperCase() === (appState.config.dongle_instance_id || "").toUpperCase()));
+        const isConfiguredTarget = Boolean(appState.config.dongle_instance_id) && d.instance_id.toUpperCase() === appState.config.dongle_instance_id.toUpperCase();
+        const isInUseOk = Boolean(appState.config.usb_moniker) && d.is_winusb && (d.open_rw_ok || (bleActive && isConfiguredTarget));
         const item = document.createElement("div");
         item.className = `dongle-item ${isInUseOk ? "is-active-winusb" : (d.support_tier === "recommended" ? "is-recommended" : "")}`.trim();
 
@@ -775,7 +776,11 @@
         const sub = document.createElement("div");
         sub.className = "dongle-sub";
         const drvTxt = d.is_winusb
-          ? (isInUseOk ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）") : "WinUSB 需重启接口")
+          ? (
+              isInUseOk
+                ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）")
+                : (isConfiguredTarget ? "WinUSB 需重启接口" : "当前被其他程序绑定为 WinUSB（未由 Misay 接管）")
+            )
           : `当前为原厂蓝牙驱动 (${d.service || d.inf || "未接管"})`;
         sub.textContent = `${d.chip_hint || "USB 蓝牙"} · ${drvTxt}`;
 

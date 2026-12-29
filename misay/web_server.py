@@ -956,13 +956,40 @@ class ControlPanelServer:
 
                     def _worker():
                         try:
+                            target_inst = inst
+                            if not target_inst:
+                                dongles = winusb_manager.list_bluetooth_usb_dongles()
+                                target_inst = next(
+                                    (
+                                        str(d.get("instance_id", ""))
+                                        for d in dongles
+                                        if d.get("is_winusb") and d.get("instance_id")
+                                    ),
+                                    "",
+                                )
+                            if not target_inst:
+                                srv.broadcast(
+                                    "setup_progress",
+                                    {
+                                        "step": "winusb",
+                                        "done": True,
+                                        "result": {
+                                            "ok": False,
+                                            "error": "当前没有处于 WinUSB 接管状态的蓝牙适配器",
+                                        },
+                                    },
+                                )
+                                return
                             if srv.ble_bridge is not None:
                                 srv.ble_bridge.pause_for_driver_change()
                             res = winusb_manager.restore_dongle(
-                                inst,
+                                target_inst,
                                 progress_cb=lambda m: srv.broadcast("setup_progress", {"step": "winusb", "message": m}),
                             )
-                            if res.get("ok") and inst and inst.upper() == (srv.config.dongle_instance_id or "").upper():
+                            if res.get("ok") and (
+                                not srv.config.dongle_instance_id
+                                or target_inst.upper() == srv.config.dongle_instance_id.upper()
+                            ):
                                 srv.config.dongle_instance_id = ""
                                 srv.config.usb_moniker = ""
                                 save_config(srv.config)
