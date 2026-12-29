@@ -349,8 +349,8 @@ def classify_button_behavior(keys: List[str]) -> ButtonBehavior:
         return ButtonBehavior(
             kind="system_action",
             trigger="display_sleep",
-            badge="熄屏(单次)",
-            detail="立即关闭显示器电源（晃动鼠标或按键唤醒），长按不连发",
+            badge="熄屏/亮屏",
+            detail="切换关闭或唤醒显示器（亮屏时关闭，熄屏后再触发一次立即亮屏）",
         )
 
     if len(keys) == 1:
@@ -667,6 +667,7 @@ class InputInjector:
         focus_helper: Optional[WindowFocusHelper] = None,
         auto_focus_after_switch: bool = True,
         focus_rules: Optional[List[Dict[str, Any]]] = None,
+        display_state_provider: Optional[Callable[[], Optional[int]]] = None,
     ) -> None:
         self.logger = logger or logging.getLogger("misay.input")
         self._lock = threading.Lock()
@@ -692,6 +693,9 @@ class InputInjector:
         self._last_unfocused_switch: Optional[Tuple[int, float]] = None
         self.auto_focus_after_switch: bool = bool(auto_focus_after_switch)
         self.focus_rules: List[Dict[str, Any]] = list(focus_rules) if focus_rules is not None else []
+        self._display_state_provider: Optional[Callable[[], Optional[int]]] = display_state_provider
+        self._display_hwnd_provider: Optional[Callable[[], Optional[int]]] = None
+        self._display_assumed_off: bool = False
         if focus_helper is not None:
             self._focus_helper = focus_helper
         elif type(self)._send_key is InputInjector._send_key:
@@ -702,6 +706,25 @@ class InputInjector:
                 backend=_NoopFocusBackend(), logger=self.logger
             )
         self.paused: bool = False
+
+    def set_display_state_provider(
+        self, provider: Optional[Callable[[], Optional[int]]]
+    ) -> None:
+        self._display_state_provider = provider
+
+    def set_display_hwnd_provider(
+        self, provider: Optional[Callable[[], Optional[int]]]
+    ) -> None:
+        self._display_hwnd_provider = provider
+
+    def _get_display_hwnd(self) -> Optional[int]:
+        if self._display_hwnd_provider is None:
+            return None
+        try:
+            hwnd = self._display_hwnd_provider()
+            return int(hwnd) if hwnd else None
+        except Exception:
+            return None
 
     def list_visible_windows(self) -> List[Dict[str, Any]]:
         if not hasattr(self._focus_helper, "list_visible_windows"):
@@ -998,13 +1021,17 @@ class InputInjector:
 
     def _send_key(self, key_name: str, is_up: bool) -> bool:
         if sys.platform == "darwin":
-            return self._send_key_macos(key_name, is_up)
+            ok = self._send_key_macos(key_name, is_up)
+            if ok:
+                self._display_assumed_off = False
+            return ok
         vk = VK_MAP.get(key_name.lower())
         if vk is None:
             self.logger.warning("Unknown key name in mapping: %r", key_name)
             return False
         if sys.platform != "win32":
             self.logger.debug("[non-win32] key=%s up=%s", key_name, is_up)
+            self._display_assumed_off = False
             return True
         if vk == 0xFF:
             self.logger.warning("Key %r is macOS-only and unsupported on Windows", key_name)
@@ -1016,6 +1043,7 @@ class InputInjector:
                 "SendInput failed for key=%r up=%s err=%d", key_name, is_up, ctypes.get_last_error()
             )
             return False
+        self._display_assumed_off = False
         return True
 
     def tap_combo(self, keys: List[str], hold_ms: int = 25) -> None:
@@ -1096,36 +1124,139 @@ class InputInjector:
             self.logger.info("Voice stop tap combo: %s", keys)
             self.tap_combo(keys)
 
+    def _is_display_asleep(self) -> bool:
+        if self._display_state_provider is not None:
+            try:
+                state = self._display_state_provider()
+            except Exception:
+                state = None
+            if state is not None:
+                return int(state) == 0
+        if sys.platform == "darwin" and type(self)._send_key is InputInjector._send_key:
+            try:
+                cg = ctypes.CDLL(
+                    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+                )
+                cg.CGMainDisplayID.restype = c_uint32
+                cg.CGMainDisplayID.argtypes = []
+                cg.CGDisplayIsAsleep.restype = c_uint32
+                cg.CGDisplayIsAsleep.argtypes = [c_uint32]
+                return bool(cg.CGDisplayIsAsleep(cg.CGMainDisplayID()))
+            except Exception:
+                pass
+        return self._display_assumed_off
+
+    def _send_mouse_nudge(self) -> bool:
+        if sys.platform != "win32" or _INPUT is None or _user32 is None:
+            return False
+        try:
+            inp1 = _INPUT()
+            inp1.type = 0  # INPUT_MOUSE
+            inp1.u.mi.dx = 2
+            inp1.u.mi.dy = 0
+            inp1.u.mi.dwFlags = 0x0001  # MOUSEEVENTF_MOVE
+            s1 = _user32.SendInput(1, ctypes.byref(inp1), sizeof(_INPUT))
+            time.sleep(0.03)
+            inp2 = _INPUT()
+            inp2.type = 0
+            inp2.u.mi.dx = -2
+            inp2.u.mi.dy = 0
+            inp2.u.mi.dwFlags = 0x0001
+            s2 = _user32.SendInput(1, ctypes.byref(inp2), sizeof(_INPUT))
+            return s1 == 1 and s2 == 1
+        except Exception as exc:
+            self.logger.warning("Mouse wake nudge failed: %r", exc)
+            return False
+
+    def _sleep_display(self) -> bool:
+        if sys.platform == "win32":
+            try:
+                target_hwnd = self._get_display_hwnd() or 0xFFFF
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.PostMessageW.restype = ctypes.c_int
+                u32.PostMessageW.argtypes = [c_void_p, c_uint32, c_uint64, ctypes.c_ssize_t]
+                ok = bool(u32.PostMessageW(c_void_p(target_hwnd), 0x0112, 0xF170, 2))
+                if ok:
+                    self._display_assumed_off = True
+                return ok
+            except Exception as exc:
+                self.logger.warning("display_sleep failed on Windows: %r", exc)
+                return False
+        if sys.platform == "darwin":
+            try:
+                from misay.proc_utils import run_hidden
+
+                res = run_hidden(
+                    ["/usr/bin/pmset", "displaysleepnow"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                ok = res.returncode == 0
+                if ok:
+                    self._display_assumed_off = True
+                return ok
+            except Exception as exc:
+                self.logger.warning("display_sleep failed on macOS: %r", exc)
+                return False
+        self.logger.debug("[non-win/mac] display_sleep skipped")
+        return False
+
+    def _wake_display(self) -> bool:
+        if sys.platform == "win32":
+            try:
+                target_hwnd = self._get_display_hwnd() or 0xFFFF
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.SetThreadExecutionState.restype = c_uint32
+                k32.SetThreadExecutionState.argtypes = [c_uint32]
+                k32.SetThreadExecutionState(0x00000003)  # ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                nudged = self._send_mouse_nudge()
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.PostMessageW.restype = ctypes.c_int
+                u32.PostMessageW.argtypes = [c_void_p, c_uint32, c_uint64, ctypes.c_ssize_t]
+                posted = bool(u32.PostMessageW(c_void_p(target_hwnd), 0x0112, 0xF170, -1))
+                self._display_assumed_off = False
+                return nudged or posted
+            except Exception as exc:
+                self.logger.warning("display_wake failed on Windows: %r", exc)
+                return False
+        if sys.platform == "darwin":
+            try:
+                from misay.proc_utils import run_hidden
+
+                res = run_hidden(
+                    ["/usr/bin/caffeinate", "-u", "-t", "2"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                ok = res.returncode == 0
+                if ok:
+                    self._display_assumed_off = False
+                return ok
+            except Exception as exc:
+                self.logger.warning("display_wake failed on macOS: %r", exc)
+                return False
+        self.logger.debug("[non-win/mac] display_wake skipped")
+        return False
+
     def _run_system_action(self, action: str) -> bool:
         # Keep subclassed test injectors isolated from the live host display.
         if type(self)._send_key is not InputInjector._send_key:
+            if action == "display_sleep":
+                was_asleep = self._is_display_asleep()
+                self._display_assumed_off = not was_asleep
+                self.logger.debug(
+                    "[isolated] system action=display_sleep -> %s",
+                    "wake" if was_asleep else "sleep",
+                )
+                return True
             self.logger.debug("[isolated] system action=%s", action)
             return True
         if action == "display_sleep":
-            if sys.platform == "win32":
-                try:
-                    u32 = ctypes.WinDLL("user32", use_last_error=True)
-                    u32.PostMessageW.restype = ctypes.c_int
-                    u32.PostMessageW.argtypes = [c_void_p, c_uint32, c_uint64, ctypes.c_ssize_t]
-                    return bool(u32.PostMessageW(c_void_p(0xFFFF), 0x0112, 0xF170, 2))
-                except Exception as exc:
-                    self.logger.warning("display_sleep failed on Windows: %r", exc)
-                    return False
-            if sys.platform == "darwin":
-                try:
-                    from misay.proc_utils import run_hidden
-
-                    res = run_hidden(
-                        ["/usr/bin/pmset", "displaysleepnow"],
-                        capture_output=True,
-                        timeout=5,
-                    )
-                    return res.returncode == 0
-                except Exception as exc:
-                    self.logger.warning("display_sleep failed on macOS: %r", exc)
-                    return False
-            self.logger.debug("[non-win/mac] display_sleep skipped")
-            return False
+            if self._is_display_asleep():
+                self.logger.info("Display is asleep; waking monitor")
+                return self._wake_display()
+            self.logger.info("Display is awake; turning off monitor")
+            return self._sleep_display()
         return False
 
     def trigger_once(self, keys: List[str], source_token: str = "acoustic") -> bool:

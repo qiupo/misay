@@ -204,6 +204,8 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
             "last_audio_wall": 0.0,
             "last_keepalive_wall": 0.0,
             "mic_enabled": False,
+            "report4_enabling": False,
+            "last_non_voice_release_wall": 0.0,
             "stop_task": None,
             "resume_task": None,
             "last_seq_byte": None,
@@ -247,6 +249,7 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
             if report4_char is None or disconnected_event.is_set():
                 return
             _, cmd = profile.get_mic_enable_payload(enable)
+            voice_state["report4_enabling"] = bool(enable)
             try:
                 await asyncio.wait_for(
                     client.write_gatt_char(report4_char, cmd, response=True), timeout=3.0
@@ -265,6 +268,8 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
                         voice_state["last_keepalive_wall"] = time.monotonic()
                 except Exception:
                     pass
+            finally:
+                voice_state["report4_enabling"] = False
 
         def schedule_resume_report4(delay_ms: int, reason: str) -> None:
             _cancel_task("resume_task")
@@ -284,7 +289,7 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
 
             voice_state["resume_task"] = _spawn_task(_resume())
 
-        async def start_voice(reason: str) -> None:
+        async def start_voice(reason: str, report4_delay_ms: int = 0) -> None:
             async with voice_lock:
                 if voice_state["active"]:
                     return
@@ -303,6 +308,8 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
                 bridge._emit_raw_key("kbd:0x3E", True, reason)
                 if bridge.audio_bridge is not None:
                     bridge.audio_bridge.start_utterance()
+                if report4_delay_ms > 0:
+                    await asyncio.sleep(report4_delay_ms / 1000.0)
                 await write_report4(True, reason)
                 if not bridge.inspect_keys:
                     await asyncio.to_thread(bridge.input_injector.on_voice_start, preset)
@@ -444,15 +451,35 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
         def on_voice_event(kind: str, reason: str, from_report5: bool = False) -> None:
             now = time.monotonic()
             mode = bridge.config.mic_mode
+            mic_was_streaming = bool(
+                voice_state["mic_enabled"]
+                or voice_state["report4_enabling"]
+                or (voice_state["last_audio_wall"] > 0 and (now - voice_state["last_audio_wall"]) < 1.0)
+            )
+            if from_report5 and kind == "up":
+                voice_state["mic_enabled"] = False
             if mode == "toggle":
-                action = toggle_machine.on_event(kind, now)
+                action = toggle_machine.on_event(
+                    kind, now, allow_up_start=bool(from_report5 and mic_was_streaming)
+                )
                 if action == "start":
                     _spawn_task(start_voice("toggle_on"))
+                elif action == "start_streaming":
+                    _spawn_task(start_voice("toggle_on_streaming", report4_delay_ms=60))
                 elif action == "resume_mic":
                     schedule_resume_report4(60, "toggle_keep_mic")
                 elif action == "stop":
                     _cancel_task("resume_task")
                     schedule_voice_stop("toggle_off")
+                elif from_report5 and kind == "up":
+                    if toggle_machine.phase == "streaming" and voice_state["active"]:
+                        schedule_resume_report4(60, "toggle_dedup_resume")
+                    elif (
+                        toggle_machine.phase == "idle"
+                        and voice_state["gesture_listen"]
+                        and not voice_state["active"]
+                    ):
+                        schedule_resume_report4(60, "gesture_listen_idle_resume")
                 return
             if mode == "always_on":
                 if kind == "down":
@@ -536,6 +563,22 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
                 if vc_kind is not None:
                     if bridge.acoustic_engine is not None:
                         bridge.acoustic_engine.notify_button_activity()
+                    if vc_kind == "up" and (
+                        any(bool(s) for s in prev_tokens_by_group.values())
+                        or (time.monotonic() - voice_state["last_non_voice_release_wall"]) < 0.04
+                    ):
+                        voice_state["mic_enabled"] = False
+                        if (
+                            voice_state["always_on"]
+                            or voice_state["gesture_listen"]
+                            or (
+                                bridge.config.mic_mode == "toggle"
+                                and voice_state["active"]
+                                and toggle_machine.phase == "streaming"
+                            )
+                        ):
+                            schedule_resume_report4(60, "non_voice_key_release_resume")
+                        return
                     on_voice_event(vc_kind, f"report{rid}_{vc_kind}", from_report5=True)
                     return
                 audio_frame = profile.extract_audio_frame(rid, raw, pending_20b)
@@ -565,6 +608,8 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
                     released = prev_tokens - cur_tokens
                     prev_tokens.clear()
                     prev_tokens.update(cur_tokens)
+                    if released:
+                        voice_state["last_non_voice_release_wall"] = time.monotonic()
                     if (pressed or released) and bridge.acoustic_engine is not None:
                         bridge.acoustic_engine.notify_button_activity()
                     for tok in sorted(pressed):
@@ -654,13 +699,11 @@ async def run_corebluetooth_session(bridge, deadline: Optional[float] = None) ->
                             bridge.logger.warning("CB Watchdog: toggle voice exceeded %.1fs; forcing stop", elapsed)
                             toggle_machine.phase = "stopping"
                             schedule_voice_stop("watchdog_toggle_max", immediate=True)
-                        elif (
-                            toggle_machine.phase == "streaming"
-                            and last_aud > 0
-                            and (now - last_aud) > 1.2
-                            and (now - voice_state["last_keepalive_wall"]) >= 2.5
-                        ):
-                            await write_report4(True, "toggle_keepalive")
+                        elif toggle_machine.phase == "streaming":
+                            gap = (now - last_aud) if last_aud > 0 else (now - voice_state["started_wall"])
+                            threshold = 1.2 if last_aud > 0 else 1.5
+                            if gap > threshold and (now - voice_state["last_keepalive_wall"]) >= 2.5:
+                                await write_report4(True, "toggle_keepalive")
                     else:
                         if elapsed > float(bridge.config.max_voice_seconds):
                             bridge.logger.warning("CB Watchdog: voice exceeded %.1fs; forcing stop", elapsed)

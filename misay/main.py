@@ -474,6 +474,7 @@ def main(argv=None) -> int:
     from misay.audio_bridge import VirtualMicBridge
     from misay.ble_remote import BleRemoteBridge
     from misay.input_injector import InputInjector
+    from misay.power_monitor import SystemPowerMonitor
 
     injector = InputInjector(
         logger=logger,
@@ -488,6 +489,7 @@ def main(argv=None) -> int:
     audio_bridge: Optional[VirtualMicBridge] = None
     audio_holder: dict[str, Optional[VirtualMicBridge]] = {"bridge": None}
     web_server = None
+    power_monitor: Optional[SystemPowerMonitor] = None
     try:
         if args.inspect_keys is None:
             try:
@@ -520,6 +522,15 @@ def main(argv=None) -> int:
                 acoustic_engine=acoustic_engine,
                 logger=logger,
             )
+            power_monitor = SystemPowerMonitor(
+                on_suspend=lambda: ble.pause_for_driver_change(timeout=1.5),
+                on_resume=ble.resume_after_driver_change,
+                on_shutdown=ble.request_stop,
+                logger=logger,
+            )
+            injector.set_display_state_provider(lambda: power_monitor.display_state)
+            injector.set_display_hwnd_provider(lambda: power_monitor.hwnd)
+            power_monitor.start()
             asyncio.run(ble.run_forever())
             return 0
 
@@ -612,6 +623,30 @@ def main(argv=None) -> int:
         )
         tray_holder["app"] = app
 
+        worker_holder: dict[str, Optional[threading.Thread]] = {"thread": None}
+
+        def _on_power_shutdown() -> None:
+            ble.request_stop()
+            w = worker_holder.get("thread")
+            if w is not None and w.is_alive():
+                w.join(timeout=1.2)
+            app_obj = tray_holder.get("app")
+            if app_obj is not None:
+                try:
+                    app_obj.icon.stop()
+                except Exception:
+                    pass
+
+        power_monitor = SystemPowerMonitor(
+            on_suspend=lambda: ble.pause_for_driver_change(timeout=1.5),
+            on_resume=ble.resume_after_driver_change,
+            on_shutdown=_on_power_shutdown,
+            logger=logger,
+        )
+        injector.set_display_state_provider(lambda: power_monitor.display_state)
+        injector.set_display_hwnd_provider(lambda: power_monitor.hwnd)
+        power_monitor.start()
+
         def _ble_worker():
             try:
                 asyncio.run(ble.run_forever())
@@ -619,10 +654,13 @@ def main(argv=None) -> int:
                 logger.exception("BLE worker crashed: %r", exc)
 
         worker = threading.Thread(target=_ble_worker, name="misay-ble", daemon=True)
+        worker_holder["thread"] = worker
         on_ready = (lambda: open_app_window(web_server.url, logger=logger)) if not args.minimized else None
         app.run(worker, on_ready=on_ready)
         return 0
     finally:
+        if power_monitor is not None:
+            power_monitor.stop()
         if web_server is not None:
             web_server.stop()
         acoustic_engine.stop()

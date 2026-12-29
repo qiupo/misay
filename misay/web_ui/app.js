@@ -179,7 +179,7 @@
     { label: "粘贴 (Ctrl+V)", keys: ["lctrl", "v"], group: "系统与效率" },
     { label: "撤销 (Ctrl+Z)", keys: ["lctrl", "z"], group: "系统与效率" },
     { label: "截图 (Win+Shift+S)", keys: ["lwin", "lshift", "s"], group: "系统与效率" },
-    { label: "吹灯熄屏 / 关闭显示器", keys: ["system:display_sleep"], group: "系统与效率" },
+    { label: "关闭 / 唤醒显示器（熄屏切换）", keys: ["system:display_sleep"], group: "系统与效率" },
   ];
 
   const MAC_ACTION_OPTIONS = [
@@ -213,7 +213,7 @@
     { label: "粘贴 (⌘+V)", keys: ["lcmd", "v"], group: "系统与效率" },
     { label: "撤销 (⌘+Z)", keys: ["lcmd", "z"], group: "系统与效率" },
     { label: "截图 (⌘+⇧+4)", keys: ["lcmd", "lshift", "4"], group: "系统与效率" },
-    { label: "吹灯熄屏 / 关闭显示器", keys: ["system:display_sleep"], group: "系统与效率" },
+    { label: "关闭 / 唤醒显示器（熄屏切换）", keys: ["system:display_sleep"], group: "系统与效率" },
   ];
 
   const KEY_DISPLAY = {
@@ -263,7 +263,7 @@
     "focus:toggle": "聚焦 / 失焦",
     "focus:input": "聚焦输入框",
     "focus:blur": "释放焦点",
-    "system:display_sleep": "关闭显示器",
+    "system:display_sleep": "熄屏 / 亮屏",
     play_pause: "播放/暂停",
     next_track: "下一曲",
     prev_track: "上一曲",
@@ -983,8 +983,12 @@
     const line = document.getElementById("ag-telemetry-line");
     if (line) {
       const label = AG_PLAIN_META[g]?.label || ev.label || g;
-      const modeTag = ev.simulated ? "已模拟触发" : (ev.dry_run ? "已识别（未执行）" : "已识别并执行");
-      line.textContent = `${modeTag}「${label}」`;
+      const hasKeys = Array.isArray(ev.keys) && ev.keys.length > 0;
+      const modeTag = ev.simulated
+        ? "已模拟触发"
+        : (ev.dry_run ? "已识别（未执行）" : (hasKeys ? "已识别并执行" : "已识别"));
+      const suffix = !ev.simulated && !ev.dry_run && !hasKeys ? "（未绑定动作）" : "";
+      line.textContent = `${modeTag}「${label}」${suffix}`;
     }
   }
 

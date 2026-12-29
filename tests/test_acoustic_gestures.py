@@ -638,6 +638,118 @@ class TestAcousticWebApiAndWiring(unittest.TestCase):
         finally:
             engine.stop()
 
+    def test_engine_detects_unbound_triple_and_quad_tap_without_truncating(self):
+        fired = []
+
+        class FakeInjector:
+            def trigger_once(self, keys, source_token=""):
+                fired.append((source_token, keys))
+                return True
+
+        engine = AcousticGestureEngine(
+            config={
+                "enabled": True,
+                "actions": {
+                    "double_tap": ["focus:toggle"],
+                    "triple_tap": [],
+                    "quad_tap": [],
+                    "blow": [],
+                },
+            },
+            input_injector=FakeInjector(),
+        )
+        try:
+            sig3 = (_make_tap_sequence(3, gap_s=0.22, tail_s=0.60, shell=True) * 32767.0).astype(np.int16)
+            evs3 = engine.feed_pcm_16k(sig3, source="remote")
+            self.assertEqual([e["gesture"] for e in evs3], [GESTURE_TRIPLE_TAP])
+            self.assertEqual(evs3[0]["keys"], [])
+
+            time.sleep(0.05)
+            # Reset detector cooldown by recreating with shorter cooldown
+            engine.configure({"cooldown_ms": 300})
+            engine._detector._cooldown_until = 0.0
+            sig4 = (_make_tap_sequence(4, gap_s=0.22, tail_s=0.60, shell=True) * 32767.0).astype(np.int16)
+            evs4 = engine.feed_pcm_16k(sig4, source="remote")
+            self.assertEqual([e["gesture"] for e in evs4], [GESTURE_QUAD_TAP])
+            self.assertEqual(evs4[0]["keys"], [])
+            time.sleep(0.1)
+            self.assertEqual(fired, [])
+        finally:
+            engine.stop()
+
+    def test_fast_and_deliberate_triple_quad_tap_cadences(self):
+        for gap_s in (0.085, 0.46):
+            for n_taps, expected in ((3, GESTURE_TRIPLE_TAP), (4, GESTURE_QUAD_TAP)):
+                sig = _make_tap_sequence(n_taps, gap_s=gap_s, tail_s=0.65, shell=True)
+                det = AcousticGestureDetector()
+                evs = _feed_chunked(det, sig, chunk_len=120, start_t=1.0)
+                self.assertEqual(
+                    [e.gesture for e in evs],
+                    [expected],
+                    f"gap_s={gap_s} n_taps={n_taps}",
+                )
+
+    def test_display_sleep_toggle_and_power_monitor_parser(self):
+        from misay.power_monitor import (
+            DISPLAY_STATE_DIMMED,
+            DISPLAY_STATE_OFF,
+            DISPLAY_STATE_ON,
+            GUID_CONSOLE_DISPLAY_STATE_BYTES,
+            parse_console_display_state,
+        )
+
+        self.assertEqual(
+            parse_console_display_state(GUID_CONSOLE_DISPLAY_STATE_BYTES, 4, 0),
+            DISPLAY_STATE_OFF,
+        )
+        self.assertEqual(
+            parse_console_display_state(GUID_CONSOLE_DISPLAY_STATE_BYTES, 4, 1),
+            DISPLAY_STATE_ON,
+        )
+        self.assertEqual(
+            parse_console_display_state(GUID_CONSOLE_DISPLAY_STATE_BYTES, 4, 2),
+            DISPLAY_STATE_DIMMED,
+        )
+        self.assertIsNone(parse_console_display_state(b"\x00" * 16, 4, 1))
+        self.assertIsNone(parse_console_display_state(GUID_CONSOLE_DISPLAY_STATE_BYTES, 0, 1))
+        self.assertIsNone(parse_console_display_state(GUID_CONSOLE_DISPLAY_STATE_BYTES, 4, 9))
+
+        state_holder = {"val": DISPLAY_STATE_ON}
+
+        class RecordingInjector(InputInjector):
+            def _send_key(self, key_name: str, is_up: bool) -> bool:
+                return True
+
+        inj = RecordingInjector(display_state_provider=lambda: state_holder["val"])
+        # Real-path decision helper via _is_display_asleep
+        self.assertFalse(inj._is_display_asleep())
+        state_holder["val"] = DISPLAY_STATE_OFF
+        self.assertTrue(inj._is_display_asleep())
+        state_holder["val"] = DISPLAY_STATE_DIMMED
+        self.assertFalse(inj._is_display_asleep())
+
+        # Fallback toggle when provider returns None
+        state_holder["val"] = None
+        self.assertTrue(inj.trigger_once(["system:display_sleep"]))
+        self.assertTrue(inj._display_assumed_off)
+        self.assertTrue(inj.trigger_once(["system:display_sleep"]))
+        self.assertFalse(inj._display_assumed_off)
+
+        # Verify _run_system_action branches between _sleep_display and _wake_display
+        calls = []
+        base_inj = InputInjector(display_state_provider=lambda: state_holder["val"])
+        with (
+            patch.object(base_inj, "_sleep_display", side_effect=lambda: calls.append("sleep") or True),
+            patch.object(base_inj, "_wake_display", side_effect=lambda: calls.append("wake") or True),
+        ):
+            state_holder["val"] = DISPLAY_STATE_ON
+            self.assertTrue(base_inj._run_system_action("display_sleep"))
+            state_holder["val"] = DISPLAY_STATE_OFF
+            self.assertTrue(base_inj._run_system_action("display_sleep"))
+            state_holder["val"] = DISPLAY_STATE_DIMMED
+            self.assertTrue(base_inj._run_system_action("display_sleep"))
+        self.assertEqual(calls, ["sleep", "wake", "sleep"])
+
 
 if __name__ == "__main__":
     unittest.main()

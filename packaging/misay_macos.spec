@@ -51,6 +51,7 @@ hiddenimports = [
     "misay.ui_window",
     "misay.window_focus",
     "misay.acoustic_gestures",
+    "misay.power_monitor",
     "misay.icon_assets",
     "misay.winusb_manager",
     "misay.vbcable_manager",

@@ -531,6 +531,30 @@ class TestToggleKeyMachine(unittest.TestCase):
         m.mark_stopped(12.35)
         self.assertEqual(m.phase, "idle")
 
+    def test_allow_up_start_when_report4_streaming(self):
+        from misay.ble_remote import ToggleKeyMachine
+
+        m = ToggleKeyMachine(release_dedup_s=0.25, post_stop_cooldown_s=0.30)
+        # Without allow_up_start, stray rid=5:00 in idle is ignored
+        self.assertIsNone(m.on_event("up", 1.000, allow_up_start=False))
+        self.assertEqual(m.phase, "idle")
+
+        # When Report 4 is streaming (e.g. gesture_listen), first tap emits rid=5:00 directly
+        self.assertEqual(m.on_event("up", 1.100, allow_up_start=True), "start_streaming")
+        self.assertEqual(m.phase, "streaming")
+        # Bounce within release_dedup_s is ignored
+        self.assertIsNone(m.on_event("up", 1.250, allow_up_start=True))
+        # Second tap stops cleanly
+        self.assertEqual(m.on_event("up", 2.000, allow_up_start=True), "stop")
+        self.assertEqual(m.phase, "stopping")
+        m.mark_stopped(2.250)
+
+        # Within post_stop_cooldown_s, bounce is ignored
+        self.assertIsNone(m.on_event("up", 2.400, allow_up_start=True))
+        # After cooldown, a single rid=5:00 while streaming starts immediately again
+        self.assertEqual(m.on_event("up", 2.600, allow_up_start=True), "start_streaming")
+        self.assertEqual(m.phase, "streaming")
+
 
 class TestPluginsAndDiagnostics(unittest.TestCase):
     def test_plugin_loader_priority_and_error_isolation(self):

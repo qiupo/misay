@@ -546,7 +546,16 @@ class ControlPanelServer:
                     return
 
                 if path == "/api/acoustic-gestures/debug":
-                    self._send_json(200, srv.acoustic_engine.get_debug_snapshot())
+                    snap = srv.acoustic_engine.get_debug_snapshot()
+                    provider = getattr(srv.input_injector, "_display_state_provider", None)
+                    disp_state = None
+                    if callable(provider):
+                        try:
+                            disp_state = provider()
+                        except Exception:
+                            disp_state = None
+                    snap["display_state"] = disp_state
+                    self._send_json(200, snap)
                     return
 
                 if path == "/api/diagnostics":

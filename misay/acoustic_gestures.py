@@ -174,9 +174,9 @@ class AcousticGestureDetector:
     _BLOW_MAX_DROPOUT_FRAMES = 3   # tolerate brief 24 ms turbulence dips
     _BLOW_UNLATCH_FRAMES = 15      # 120 ms quiet/non-blow ends latch
     _IMPULSE_CAPTURE_FRAMES = 7    # 56 ms verification window
-    _TAP_MIN_GAP_S = 0.095
+    _TAP_MIN_GAP_S = 0.075
     _TAP_MAX_GAP_S = 0.52
-    _MULTI_TAP_NEXT_MAX_S = 0.45
+    _MULTI_TAP_NEXT_MAX_S = 0.48
     _DOUBLE_TAP_MIN_S = _TAP_MIN_GAP_S
     _DOUBLE_TAP_MAX_S = _TAP_MAX_GAP_S
     _DOUBLE_TAP_MIN_RATIO = 0.18
@@ -537,7 +537,7 @@ class AcousticGestureDetector:
             )
 
         # Speech/sustained-syllable rejection
-        if tail_rms > max(0.45 * imp_max_rms, self._noise_rms * 2.5):
+        if tail_rms > max(0.52 * imp_max_rms, self._noise_rms * 2.5):
             _log_imp("rejected_tail")
             return None
         # Pure tonal/harmonic impulse rejection
@@ -858,6 +858,8 @@ class AcousticGestureEngine:
             self.configure(config)
 
     def _enabled_gesture_set(self, cfg: Dict[str, Any]) -> Set[str]:
+        if cfg.get("enabled") or self._local_mic_active:
+            return set(GESTURE_IDS)
         actions = cfg.get("actions") or {}
         return {g for g in GESTURE_IDS if bool(actions.get(g))}
 
