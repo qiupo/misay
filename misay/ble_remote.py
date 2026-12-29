@@ -16,16 +16,18 @@ from typing import Callable, Optional, Set
 _BUMBLE_IMPORT_ERROR: Optional[ImportError] = None
 try:
     from bumble import hci
-    from bumble.core import AdvertisingData, UUID
+    from bumble.core import AdvertisingData, CommandTimeoutError, UUID
     from bumble.device import ConnectionParametersPreferences, Device, Peer
     from bumble.gatt import Characteristic
     from bumble.keys import JsonKeyStore
     from bumble.pairing import PairingConfig, PairingDelegate
     from bumble.transport import open_transport
+    from bumble.transport.common import TransportLostError
 except ImportError as _exc:
     _BUMBLE_IMPORT_ERROR = _exc
     hci = None  # type: ignore[assignment]
     AdvertisingData = None  # type: ignore[assignment]
+    CommandTimeoutError = None  # type: ignore[assignment]
     UUID = None  # type: ignore[assignment]
     ConnectionParametersPreferences = None  # type: ignore[assignment]
     Device = None  # type: ignore[assignment]
@@ -35,6 +37,7 @@ except ImportError as _exc:
     PairingConfig = None  # type: ignore[assignment]
     PairingDelegate = None  # type: ignore[assignment]
     open_transport = None  # type: ignore[assignment]
+    TransportLostError = None  # type: ignore[assignment]
 
 from misay.audio_bridge import H2_SEQ, VirtualMicBridge
 from misay.config import MisayConfig, save_config
@@ -63,6 +66,18 @@ KBD_VOICE_USAGE = 0x3E
 
 class _NoWinUsbDongleError(RuntimeError):
     """Raised when no Bluetooth USB dongle has been bound to WinUSB yet."""
+
+
+class _TransportLostError(RuntimeError):
+    """Raised when the underlying USB-HCI transport disconnects or dies."""
+
+
+class _DongleDisconnectedError(RuntimeError):
+    """Raised when the configured WinUSB dongle is currently unplugged."""
+
+
+class _DongleNeedsTakeoverError(RuntimeError):
+    """Raised when the dongle returned as an OEM/inbox driver (e.g. new USB port)."""
 
 
 @dataclass
@@ -175,6 +190,7 @@ class BleRemoteBridge:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop_event: Optional[asyncio.Event] = None
         self._reconnect_event: Optional[asyncio.Event] = None
+        self._transport_reset_event: Optional[asyncio.Event] = None
         self._mode_change_event: Optional[asyncio.Event] = None
         self._wake_event: Optional[asyncio.Event] = None
         self._driver_paused_sync = threading.Event()
@@ -218,7 +234,9 @@ class BleRemoteBridge:
         self._signal_event(self._reconnect_event)
         self._notify_wake()
 
-    def request_reconnect(self) -> None:
+    def request_reconnect(self, reset_transport: bool = False) -> None:
+        if reset_transport:
+            self._signal_event(self._transport_reset_event)
         self._signal_event(self._reconnect_event)
         self._notify_wake()
 
@@ -241,7 +259,7 @@ class BleRemoteBridge:
                 save_config(self.config)
             except Exception:
                 pass
-        self.request_reconnect()
+        self.request_reconnect(reset_transport=True)
 
     def pause_for_driver_change(self, timeout: float = 5.0) -> None:
         """Close USB transport cleanly before WinUSB driver takeover/restore."""
@@ -257,11 +275,90 @@ class BleRemoteBridge:
         self._notify_wake()
         self.request_reconnect()
 
+    @staticmethod
+    def _format_session_error(exc: BaseException) -> str:
+        return str(exc).strip() or type(exc).__name__
+
+    @staticmethod
+    def _is_transport_fatal_error(
+        exc: BaseException, transport_lost: Optional[asyncio.Event] = None
+    ) -> bool:
+        if transport_lost is not None and transport_lost.is_set():
+            return True
+        if isinstance(exc, _TransportLostError):
+            return True
+        if TransportLostError is not None and isinstance(exc, TransportLostError):
+            return True
+        if CommandTimeoutError is not None and isinstance(exc, CommandTimeoutError):
+            return True
+        return type(exc).__name__ in (
+            "TransportLostError",
+            "CommandTimeoutError",
+            "USBErrorNoDevice",
+            "USBErrorIO",
+            "USBErrorPipe",
+            "USBErrorNotFound",
+        )
+
+    @staticmethod
+    def _parse_moniker_vid_pid(moniker: str) -> tuple[str, str]:
+        raw = (moniker or "").strip().lower()
+        if raw.startswith("usb:"):
+            raw = raw[4:]
+        raw = raw.rstrip("!")
+        for sep in ("/", "#", "+"):
+            if sep in raw:
+                raw = raw.split(sep, 1)[0]
+        parts = raw.split(":")
+        if len(parts) == 2 and len(parts[0]) == 4 and len(parts[1]) == 4:
+            return parts[0], parts[1]
+        return "", ""
+
+    async def _close_transport_safely(self, transport, timeout: float = 5.0) -> None:
+        if transport is None:
+            return
+        try:
+            await asyncio.wait_for(transport.close(), timeout=timeout)
+        except asyncio.TimeoutError:
+            self.logger.warning("Timed out closing USB transport after %.1fs", timeout)
+        except Exception as exc:
+            self.logger.warning("Error closing USB transport: %r", exc)
+            ev_thread = getattr(transport, "event_thread", None)
+            thread_alive = bool(
+                ev_thread is not None and getattr(ev_thread, "is_alive", lambda: False)()
+            )
+            if not thread_alive:
+                for attr in ("device", "context"):
+                    handle = getattr(transport, attr, None)
+                    close_fn = getattr(handle, "close", None)
+                    if callable(close_fn):
+                        try:
+                            close_fn()
+                        except Exception:
+                            pass
+
     async def _open_usb_hci(self):
         ensure_libusb_dll()
+
+        async def _try_open(target_moniker: str):
+            candidates = [target_moniker]
+            if not target_moniker.endswith("!"):
+                candidates.append(target_moniker + "!")
+            last_err = None
+            for m in candidates:
+                try:
+                    self.logger.info("Opening USB HCI transport %r", m)
+                    transport = await open_transport(m)
+                    self.logger.info("Opened USB HCI transport %r OK", m)
+                    return transport, None
+                except Exception as exc:
+                    self.logger.warning("open_transport(%r) failed: %r", m, exc)
+                    last_err = exc
+            return None, last_err
+
         moniker = (self.config.usb_moniker or "").strip()
         if not moniker:
-            dongles = winusb_manager.list_bluetooth_usb_dongles()
+            dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
             winusb_devs = [d for d in dongles if d.get("is_winusb") and d.get("moniker")]
             if not winusb_devs:
                 raise _NoWinUsbDongleError("尚未接管任何 WinUSB 蓝牙适配器，请先在「安装向导」中选择蓝牙棒并点击接管")
@@ -275,19 +372,72 @@ class BleRemoteBridge:
                 pass
             self.logger.info("Auto-selected WinUSB dongle: %s (%s)", moniker, chosen["instance_id"])
 
-        candidates = [moniker]
-        if not moniker.endswith("!"):
-            candidates.append(moniker + "!")
-        last_err = None
-        for m in candidates:
-            try:
-                self.logger.info("Opening USB HCI transport %r", m)
-                transport = await open_transport(m)
-                self.logger.info("Opened USB HCI transport %r OK", m)
-                return transport
-            except Exception as exc:
-                self.logger.warning("open_transport(%r) failed: %r", m, exc)
-                last_err = exc
+        transport, last_err = await _try_open(moniker)
+        if transport is not None:
+            return transport
+
+        dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
+        cfg_vid, cfg_pid = self._parse_moniker_vid_pid(moniker)
+        winusb_devs = [d for d in dongles if d.get("is_winusb") and d.get("moniker")]
+        if winusb_devs:
+            chosen = next(
+                (
+                    d
+                    for d in winusb_devs
+                    if cfg_vid
+                    and cfg_pid
+                    and str(d.get("vid", "")).lower() == cfg_vid
+                    and str(d.get("pid", "")).lower() == cfg_pid
+                ),
+                winusb_devs[0],
+            )
+            new_moniker = str(chosen["moniker"])
+            new_inst = str(chosen.get("instance_id") or "")
+            if (
+                new_moniker != self.config.usb_moniker
+                or (new_inst and new_inst != self.config.dongle_instance_id)
+            ):
+                self.config.usb_moniker = new_moniker
+                if new_inst:
+                    self.config.dongle_instance_id = new_inst
+                try:
+                    save_config(self.config)
+                except Exception:
+                    pass
+                self.logger.info(
+                    "Updated active WinUSB dongle after hotplug: %s (%s)", new_moniker, new_inst
+                )
+            if not (self._stop_event is not None and self._stop_event.is_set()) and not self._driver_pause_requested:
+                if self._stop_event is not None:
+                    await self._wait_wake_or_stop(0.5)
+                else:
+                    await asyncio.sleep(0.5)
+            retry_transport, retry_err = await _try_open(new_moniker)
+            if retry_transport is not None:
+                return retry_transport
+            raise RuntimeError(f"蓝牙适配器已插入但无法打开 USB 接口: {retry_err or last_err}")
+
+        if cfg_vid and cfg_pid:
+            oem_match = next(
+                (
+                    d
+                    for d in dongles
+                    if not d.get("is_winusb")
+                    and str(d.get("vid", "")).lower() == cfg_vid
+                    and str(d.get("pid", "")).lower() == cfg_pid
+                ),
+                None,
+            )
+            if oem_match is not None:
+                raise _DongleNeedsTakeoverError(
+                    "检测到蓝牙棒已恢复为系统原厂驱动（可能更换了 USB 口），请在「安装向导」重新点击接管"
+                )
+
+        if dongles or sys.platform == "win32":
+            raise _DongleDisconnectedError(
+                "未检测到已接管的蓝牙棒（可能已拔出），插回后将自动恢复…"
+            )
+
         raise RuntimeError(f"Failed to open USB HCI transport: {last_err}")
 
     def _restart_dongle(self) -> None:
@@ -317,8 +467,11 @@ class BleRemoteBridge:
         )
         await asyncio.wait_for(device.power_on(), timeout=10.0)
 
-        bd_resp = await device.host.send_command(
-            hci.HCI_Read_BD_ADDR_Command(), check_result=False
+        bd_resp = await asyncio.wait_for(
+            device.host.send_command(
+                hci.HCI_Read_BD_ADDR_Command(), check_result=False
+            ),
+            timeout=5.0,
         )
         self.logger.info("Controller ready: bd_addr=%s", bd_resp.return_parameters.bd_addr)
 
@@ -342,6 +495,7 @@ class BleRemoteBridge:
         self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
         self._reconnect_event = asyncio.Event()
+        self._transport_reset_event = asyncio.Event()
         self._mode_change_event = asyncio.Event()
         self._wake_event = asyncio.Event()
         if self._stop_requested:
@@ -349,6 +503,7 @@ class BleRemoteBridge:
 
         deadline = time.monotonic() + max_runtime_sec if max_runtime_sec else None
         backoff_s = 2.0
+        hotplug_backoff_s = 1.5
         logged_unconfigured = False
 
         while not self._stop_event.is_set():
@@ -364,12 +519,33 @@ class BleRemoteBridge:
                 continue
             self._driver_paused_sync.clear()
             transport = None
+            host_flush_cleanup = None
             try:
                 if not logged_unconfigured:
                     self._set_state(status="starting", last_error="")
+                self._transport_reset_event.clear()
                 Path(self.config.bond_store_path).parent.mkdir(parents=True, exist_ok=True)
                 transport = await self._open_usb_hci()
                 logged_unconfigured = False
+
+                transport_lost = asyncio.Event()
+
+                def _mark_transport_lost(*_args) -> None:
+                    if not transport_lost.is_set():
+                        transport_lost.set()
+                        self._notify_wake()
+
+                source_term = getattr(getattr(transport, "source", None), "terminated", None)
+                if (
+                    source_term is not None
+                    and hasattr(source_term, "done")
+                    and hasattr(source_term, "add_done_callback")
+                ):
+                    if source_term.done():
+                        _mark_transport_lost()
+                    else:
+                        source_term.add_done_callback(_mark_transport_lost)
+
                 keystore = JsonKeyStore(namespace="misay", filename=self.config.bond_store_path)
                 device = Device.with_hci(
                     "Misay",
@@ -386,20 +562,55 @@ class BleRemoteBridge:
                 )
 
                 await self._init_controller(device)
-                backoff_s = 2.0
+                if transport_lost.is_set():
+                    raise _TransportLostError("蓝牙适配器在初始化期间断开")
 
-                while not self._stop_event.is_set() and not self._driver_pause_requested:
+                # Attach host 'flush' listener strictly AFTER _init_controller() because
+                # device.power_on() calls host.reset() which emits 'flush'.
+                host_obj = getattr(device, "host", None)
+                if host_obj is not None and hasattr(host_obj, "on"):
+                    host_obj.on("flush", _mark_transport_lost)
+                    if hasattr(host_obj, "remove_listener"):
+                        host_flush_cleanup = lambda h=host_obj, cb=_mark_transport_lost: h.remove_listener(
+                            "flush", cb
+                        )
+
+                backoff_s = 2.0
+                hotplug_backoff_s = 1.5
+
+                while (
+                    not self._stop_event.is_set()
+                    and not self._driver_pause_requested
+                    and not self._transport_reset_event.is_set()
+                ):
                     if deadline and time.monotonic() >= deadline:
                         break
+                    if transport_lost.is_set():
+                        raise _TransportLostError("蓝牙适配器 USB 连接已断开")
                     self._reconnect_event.clear()
                     try:
-                        await self._run_single_session(device, keystore, deadline)
+                        await self._run_single_session(device, keystore, deadline, transport_lost)
                     except (Exception, asyncio.CancelledError) as exc:
                         if self._stop_event.is_set():
                             raise
+                        if self._driver_pause_requested or self._transport_reset_event.is_set():
+                            break
+                        if self._is_transport_fatal_error(exc, transport_lost):
+                            raise _TransportLostError(
+                                f"蓝牙适配器通信中断 ({self._format_session_error(exc)})"
+                            ) from exc
+                        err_msg = self._format_session_error(exc)
                         self.logger.warning("BLE session error: %r", exc)
-                        self._set_state(status="scanning", last_error=str(exc))
-                        await asyncio.sleep(1.0)
+                        self._set_state(status="scanning", last_error=err_msg)
+                        if self._wake_event is not None:
+                            self._wake_event.clear()
+                        if (
+                            not self._stop_event.is_set()
+                            and not self._driver_pause_requested
+                            and not self._transport_reset_event.is_set()
+                            and not transport_lost.is_set()
+                        ):
+                            await self._wait_wake_or_stop(1.0)
                     finally:
                         self.input_injector.release_all_held()
 
@@ -414,38 +625,65 @@ class BleRemoteBridge:
                     self._wake_event.clear()
                 if not self._stop_event.is_set() and not self._driver_pause_requested:
                     await self._wait_wake_or_stop(15.0)
+            except _TransportLostError as exc:
+                self.logger.warning("USB-HCI transport lost (%s); reopening controller...", exc)
+                self._set_state(
+                    status="error",
+                    battery_pct=None,
+                    last_error="蓝牙适配器连接已断开，正在自动重连并重新初始化…",
+                )
+                await self._close_transport_safely(transport)
+                transport = None
+                if self._wake_event is not None and not self._stop_event.is_set() and not self._driver_pause_requested:
+                    self._wake_event.clear()
+                if not self._stop_event.is_set() and not self._driver_pause_requested:
+                    await self._wait_wake_or_stop(0.6)
+            except (_DongleDisconnectedError, _DongleNeedsTakeoverError) as exc:
+                self.logger.warning("USB-HCI dongle unavailable: %s", exc)
+                self._set_state(status="error", battery_pct=None, last_error=str(exc))
+                await self._close_transport_safely(transport)
+                transport = None
+                if self._wake_event is not None and not self._stop_event.is_set() and not self._driver_pause_requested:
+                    self._wake_event.clear()
+                if not self._stop_event.is_set() and not self._driver_pause_requested:
+                    await self._wait_wake_or_stop(hotplug_backoff_s)
+                hotplug_backoff_s = min(3.0, hotplug_backoff_s + 0.5)
             except Exception as exc:
                 if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and not str(exc).strip():
                     err_text = "蓝牙控制器响应超时，正在自动重启接口…"
                 else:
                     err_text = str(exc).strip() or type(exc).__name__
                 self.logger.error("USB-HCI controller error: %r", exc)
-                self._set_state(status="error", last_error=err_text)
-                if transport is not None:
-                    try:
-                        await transport.close()
-                    except Exception:
-                        pass
-                    transport = None
+                self._set_state(status="error", battery_pct=None, last_error=err_text)
+                await self._close_transport_safely(transport)
+                transport = None
                 if not self._driver_pause_requested:
-                    self._restart_dongle()
+                    await asyncio.to_thread(self._restart_dongle)
                 if self._wake_event is not None and not self._stop_event.is_set() and not self._driver_pause_requested:
                     self._wake_event.clear()
                 if not self._stop_event.is_set() and not self._driver_pause_requested:
                     await self._wait_wake_or_stop(backoff_s)
                 backoff_s = min(10.0, backoff_s * 1.8)
             finally:
-                self.input_injector.release_all_held()
-                if transport is not None:
+                if host_flush_cleanup is not None:
                     try:
-                        await transport.close()
+                        host_flush_cleanup()
                     except Exception:
                         pass
+                self.input_injector.release_all_held()
+                await self._close_transport_safely(transport)
                 if self._driver_pause_requested:
                     self._driver_paused_sync.set()
 
-    async def _scan_for_target(self, device: Device, deadline: Optional[float]):
+    async def _scan_for_target(
+        self,
+        device: Device,
+        deadline: Optional[float],
+        transport_lost: Optional[asyncio.Event] = None,
+    ):
         assert self._stop_event is not None and self._reconnect_event is not None
+        if transport_lost is not None and transport_lost.is_set():
+            raise _TransportLostError("蓝牙适配器连接已断开")
         target_addr = self.config.target_address.upper().split("/")[0]
         found_event = asyncio.Event()
         found = {}
@@ -470,11 +708,18 @@ class BleRemoteBridge:
         self._set_state(status="scanning")
         self.logger.info("Scanning for Xiaomi remote %s ...", target_addr or "(auto by name)")
         device.on("advertisement", on_adv)
-        await device.start_scanning(active=True)
         try:
+            try:
+                await asyncio.wait_for(device.start_scanning(active=True), timeout=5.0)
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                raise _TransportLostError("启动蓝牙扫描命令超时") from exc
             while not found_event.is_set():
                 if self._wake_event is not None:
                     self._wake_event.clear()
+                if transport_lost is not None and transport_lost.is_set():
+                    raise _TransportLostError("蓝牙适配器连接已断开")
+                if self._transport_reset_event is not None and self._transport_reset_event.is_set():
+                    return None
                 if self._stop_event.is_set() or self._reconnect_event.is_set():
                     return None
                 if deadline and time.monotonic() >= deadline:
@@ -482,6 +727,8 @@ class BleRemoteBridge:
                 waiters = [asyncio.create_task(found_event.wait())]
                 if self._wake_event is not None:
                     waiters.append(asyncio.create_task(self._wake_event.wait()))
+                if transport_lost is not None:
+                    waiters.append(asyncio.create_task(transport_lost.wait()))
                 _, pending = await asyncio.wait(
                     waiters, timeout=0.5, return_when=asyncio.FIRST_COMPLETED
                 )
@@ -489,12 +736,15 @@ class BleRemoteBridge:
                     p.cancel()
                 if pending:
                     await asyncio.gather(*pending, return_exceptions=True)
+                if transport_lost is not None and transport_lost.is_set():
+                    raise _TransportLostError("蓝牙适配器连接已断开")
         finally:
             device.remove_listener("advertisement", on_adv)
-            try:
-                await device.stop_scanning()
-            except Exception:
-                pass
+            if transport_lost is None or not transport_lost.is_set():
+                try:
+                    await asyncio.wait_for(device.stop_scanning(), timeout=3.0)
+                except Exception:
+                    pass
 
         self.logger.info(
             "Found remote addr=%s rssi=%s name=%r", found["addr"], found["rssi"], found["name"]
@@ -502,11 +752,18 @@ class BleRemoteBridge:
         return found
 
     async def _run_single_session(
-        self, device: Device, keystore: JsonKeyStore, deadline: Optional[float]
+        self,
+        device: Device,
+        keystore: JsonKeyStore,
+        deadline: Optional[float],
+        transport_lost: Optional[asyncio.Event] = None,
     ) -> None:
         assert self._stop_event is not None and self._reconnect_event is not None
 
-        found = await self._scan_for_target(device, deadline)
+        def _is_transport_dead() -> bool:
+            return transport_lost is not None and transport_lost.is_set()
+
+        found = await self._scan_for_target(device, deadline, transport_lost)
         if found is None:
             return
 
@@ -680,19 +937,27 @@ class BleRemoteBridge:
                 return task
 
             async def write_report4(enable: bool, reason: str) -> None:
-                if report4_char is None:
+                if report4_char is None or _is_transport_dead() or disconnected_event.is_set():
                     return
                 _, cmd = profile.get_mic_enable_payload(enable)
                 try:
-                    await peer.write_value(report4_char, cmd, with_response=True)
+                    await asyncio.wait_for(
+                        peer.write_value(report4_char, cmd, with_response=True),
+                        timeout=3.0,
+                    )
                     voice_state["mic_enabled"] = enable
                     if enable:
                         voice_state["last_keepalive_wall"] = time.monotonic()
                     self.logger.info("REPORT4 enable=%s reason=%s OK", enable, reason)
                 except Exception as exc:
+                    if _is_transport_dead() or disconnected_event.is_set():
+                        return
                     self.logger.warning("REPORT4 enable=%s failed (%r); retrying no-resp", enable, exc)
                     try:
-                        await peer.write_value(report4_char, cmd, with_response=False)
+                        await asyncio.wait_for(
+                            peer.write_value(report4_char, cmd, with_response=False),
+                            timeout=3.0,
+                        )
                         voice_state["mic_enabled"] = enable
                         if enable:
                             voice_state["last_keepalive_wall"] = time.monotonic()
@@ -1011,15 +1276,19 @@ class BleRemoteBridge:
             # Active session loop with live mode switching & keepalive/stuck-voice watchdog
             while (
                 not disconnected_event.is_set()
+                and not _is_transport_dead()
                 and not self._stop_event.is_set()
                 and not self._reconnect_event.is_set()
+                and not (self._transport_reset_event is not None and self._transport_reset_event.is_set())
             ):
                 if self._wake_event is not None:
                     self._wake_event.clear()
                 if (
                     disconnected_event.is_set()
+                    or _is_transport_dead()
                     or self._stop_event.is_set()
                     or self._reconnect_event.is_set()
+                    or (self._transport_reset_event is not None and self._transport_reset_event.is_set())
                 ):
                     break
                 if deadline and time.monotonic() >= deadline:
@@ -1036,8 +1305,10 @@ class BleRemoteBridge:
                     await asyncio.sleep(0.5)
                 if (
                     disconnected_event.is_set()
+                    or _is_transport_dead()
                     or self._stop_event.is_set()
                     or self._reconnect_event.is_set()
+                    or (self._transport_reset_event is not None and self._transport_reset_event.is_set())
                 ):
                     break
                 now = time.monotonic()
@@ -1074,7 +1345,7 @@ class BleRemoteBridge:
             _cancel_task("stop_task")
             _cancel_task("resume_task")
             if voice_state["active"] or voice_state["always_on"] or voice_state["mic_enabled"]:
-                if not disconnected_event.is_set() and voice_state["mic_enabled"]:
+                if not disconnected_event.is_set() and not _is_transport_dead() and voice_state["mic_enabled"]:
                     await write_report4(False, "session_teardown")
                 if self.audio_bridge is not None:
                     self.audio_bridge.end_utterance()
@@ -1094,8 +1365,10 @@ class BleRemoteBridge:
             if tasks_to_cancel:
                 await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
             self.input_injector.release_all_held()
-            if not disconnected_event.is_set():
+            if not disconnected_event.is_set() and not _is_transport_dead():
                 try:
-                    await connection.disconnect()
+                    await asyncio.wait_for(connection.disconnect(), timeout=3.0)
                 except Exception:
                     pass
+        if _is_transport_dead():
+            raise _TransportLostError("蓝牙适配器连接已断开")

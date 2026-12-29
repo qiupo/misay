@@ -503,9 +503,12 @@ async def ensure_rtl8851b_firmware(host, fw_path: str, logger: logging.Logger) -
     """
     from bumble import hci
 
-    ver_resp = await host.send_command(
-        hci.HCI_Read_Local_Version_Information_Command(),
-        check_result=False,
+    ver_resp = await asyncio.wait_for(
+        host.send_command(
+            hci.HCI_Read_Local_Version_Information_Command(),
+            check_result=False,
+        ),
+        timeout=5.0,
     )
     vrp = ver_resp.return_parameters
     lmp_sub = vrp.lmp_subversion
@@ -527,9 +530,12 @@ async def ensure_rtl8851b_firmware(host, fw_path: str, logger: logging.Logger) -
         raise FileNotFoundError(f"RTL8851BU firmware blob missing: {path}")
 
     # 1. Read ROM version (0xFC6D)
-    rom_resp = await host.send_command(
-        hci.HCI_Command(parameters=b"", op_code=HCI_OP_READ_ROM_VERSION),
-        check_result=False,
+    rom_resp = await asyncio.wait_for(
+        host.send_command(
+            hci.HCI_Command(parameters=b"", op_code=HCI_OP_READ_ROM_VERSION),
+            check_result=False,
+        ),
+        timeout=5.0,
     )
     rom_rp = _extract_raw_rp(rom_resp)
     if len(rom_rp) != 2 or rom_rp[0] != 0:
@@ -539,9 +545,12 @@ async def ensure_rtl8851b_firmware(host, fw_path: str, logger: logging.Logger) -
 
     # 2. Read security key_id (0xFC61 RTL_SEC_PROJ)
     key_id = 0
-    key_resp = await host.send_command(
-        hci.HCI_Command(parameters=RTL_SEC_PROJ_PARAM, op_code=HCI_OP_READ_REG16),
-        check_result=False,
+    key_resp = await asyncio.wait_for(
+        host.send_command(
+            hci.HCI_Command(parameters=RTL_SEC_PROJ_PARAM, op_code=HCI_OP_READ_REG16),
+            check_result=False,
+        ),
+        timeout=5.0,
     )
     key_rp = _extract_raw_rp(key_resp)
     if len(key_rp) == 3 and key_rp[0] == 0:
@@ -554,9 +563,12 @@ async def ensure_rtl8851b_firmware(host, fw_path: str, logger: logging.Logger) -
     logger.info("Uploading RTL8851BU firmware: %d bytes in %d fragments", len(payload), len(fragments))
 
     for i, (idx, chunk) in enumerate(fragments):
-        resp = await host.send_command(
-            hci.HCI_Command(parameters=bytes([idx]) + chunk, op_code=HCI_OP_DOWNLOAD),
-            check_result=False,
+        resp = await asyncio.wait_for(
+            host.send_command(
+                hci.HCI_Command(parameters=bytes([idx]) + chunk, op_code=HCI_OP_DOWNLOAD),
+                check_result=False,
+            ),
+            timeout=5.0,
         )
         rp = _extract_raw_rp(resp)
         if len(rp) < 1 or rp[0] != 0:
@@ -565,9 +577,12 @@ async def ensure_rtl8851b_firmware(host, fw_path: str, logger: logging.Logger) -
             )
 
     await asyncio.sleep(0.1)
-    after_resp = await host.send_command(
-        hci.HCI_Read_Local_Version_Information_Command(),
-        check_result=False,
+    after_resp = await asyncio.wait_for(
+        host.send_command(
+            hci.HCI_Read_Local_Version_Information_Command(),
+            check_result=False,
+        ),
+        timeout=5.0,
     )
     arp = after_resp.return_parameters
     logger.info(
@@ -585,9 +600,12 @@ async def ensure_controller_firmware(host, fw_path: str, logger: logging.Logger)
     from misay.plugins.firmware.base import ControllerVersionInfo, FirmwareContext
     from misay.plugins.loader import load_firmware_providers
 
-    ver_resp = await host.send_command(
-        hci.HCI_Read_Local_Version_Information_Command(),
-        check_result=False,
+    ver_resp = await asyncio.wait_for(
+        host.send_command(
+            hci.HCI_Read_Local_Version_Information_Command(),
+            check_result=False,
+        ),
+        timeout=5.0,
     )
     vrp = ver_resp.return_parameters
     info = ControllerVersionInfo(
@@ -603,6 +621,7 @@ async def ensure_controller_firmware(host, fw_path: str, logger: logging.Logger)
         logger=logger,
     )
 
+    last_error: Optional[Exception] = None
     for provider in load_firmware_providers():
         try:
             if provider.matches(info):
@@ -616,6 +635,18 @@ async def ensure_controller_firmware(host, fw_path: str, logger: logging.Logger)
                 return await provider.ensure_loaded(host, info, ctx)
         except Exception as exc:
             logger.warning("Firmware plugin '%s' failed: %r", provider.name, exc)
+            if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or type(exc).__name__ in (
+                "TransportLostError",
+                "CommandTimeoutError",
+                "USBErrorNoDevice",
+                "USBErrorIO",
+                "USBErrorPipe",
+            ):
+                raise
+            last_error = exc
+
+    if last_error is not None and info.lmp_subversion == RTL_ROM_LMP_8851B:
+        raise last_error
 
     logger.info(
         "No matching firmware plugin for company=0x%04X lmp_sub=0x%04X; continuing as warm/ROM-less",

@@ -728,5 +728,685 @@ class TestNewUserFixesAndHardening(unittest.TestCase):
             self.assertTrue(live3["needs_setup"])
 
 
+class TestBleHotplugRecovery(unittest.TestCase):
+    class _FakeEmitter:
+        def __init__(self) -> None:
+            self._listeners: dict[str, list] = {}
+
+        def on(self, event: str, cb) -> None:
+            self._listeners.setdefault(event, []).append(cb)
+
+        def remove_listener(self, event: str, cb) -> None:
+            cbs = self._listeners.get(event)
+            if cbs and cb in cbs:
+                cbs.remove(cb)
+
+        def emit(self, event: str, *args) -> None:
+            for cb in list(self._listeners.get(event, [])):
+                cb(*args)
+
+    @staticmethod
+    def _make_fake_bumble():
+        class _FakeUUID:
+            @staticmethod
+            def from_16_bits(val: int) -> int:
+                return val
+
+        class _FakeCharacteristic:
+            class Properties:
+                WRITE = 8
+                WRITE_WITHOUT_RESPONSE = 4
+                NOTIFY = 16
+
+        class _FakeHci:
+            class Phy:
+                LE_1M = 1
+
+            @staticmethod
+            def Address(addr: str) -> str:
+                return addr
+
+            @staticmethod
+            def HCI_Read_BD_ADDR_Command():
+                return object()
+
+        class _FakePairingDelegate:
+            NO_OUTPUT_NO_INPUT = 0
+
+            def __init__(self, io_capability=0) -> None:
+                self.io_capability = io_capability
+
+        class _FakeKeyStore:
+            def __init__(self, namespace: str, filename: str) -> None:
+                self.namespace = namespace
+                self.filename = filename
+
+            async def get(self, _addr: str):
+                return {"ltk": b"1234"}
+
+        return {
+            "_BUMBLE_IMPORT_ERROR": None,
+            "hci": _FakeHci,
+            "UUID": _FakeUUID,
+            "Characteristic": _FakeCharacteristic,
+            "ConnectionParametersPreferences": lambda **kw: kw,
+            "JsonKeyStore": _FakeKeyStore,
+            "PairingConfig": lambda **kw: kw,
+            "PairingDelegate": _FakePairingDelegate,
+            "AdvertisingData": SimpleNamespace(COMPLETE_LOCAL_NAME=9, SHORTENED_LOCAL_NAME=8),
+        }
+
+    def test_unplug_while_connected_reopens_transport_and_reloads_firmware(self):
+        class _FakeConnection(self._FakeEmitter):
+            def __init__(self) -> None:
+                super().__init__()
+                self.handle = 0x0010
+                self.peer_address = "18:BF:1C:EB:89:99/P"
+                self.disconnect_calls = 0
+
+            async def encrypt(self) -> None:
+                return None
+
+            async def pair(self) -> None:
+                return None
+
+            async def update_parameters(self, *_args) -> None:
+                return None
+
+            async def disconnect(self) -> None:
+                self.disconnect_calls += 1
+
+        class _FakePeer:
+            def __init__(self, _conn) -> None:
+                pass
+
+            async def request_mtu(self, mtu: int) -> int:
+                return mtu
+
+            async def discover_services(self):
+                return [SimpleNamespace(uuid=0x1812)]
+
+            async def discover_characteristics(self, service=None):
+                return []
+
+        class _FakeHost(self._FakeEmitter):
+            async def reset(self) -> None:
+                self.emit("flush")
+
+            async def send_command(self, _cmd, check_result: bool = False):
+                return SimpleNamespace(return_parameters=SimpleNamespace(bd_addr="6C:1F:F7:91:65:BD/P"))
+
+        class _FakeDevice(self._FakeEmitter):
+            def __init__(self, conn_ready: asyncio.Event, conn_holder: list) -> None:
+                super().__init__()
+                self.host = _FakeHost()
+                self.keystore = None
+                self.pairing_config_factory = None
+                self.scan_calls = 0
+                self.stop_scan_calls = 0
+                self._conn_ready = conn_ready
+                self._conn_holder = conn_holder
+
+            async def power_on(self) -> None:
+                await self.host.reset()
+
+            async def start_scanning(self, active: bool = True) -> None:
+                self.scan_calls += 1
+                if self.scan_calls == 1:
+                    adv = SimpleNamespace(
+                        address="18:BF:1C:EB:89:99/P",
+                        rssi=-40,
+                        is_connectable=True,
+                        data={9: b"MI RC"},
+                    )
+                    asyncio.get_running_loop().call_soon(self.emit, "advertisement", adv)
+
+            async def stop_scanning(self) -> None:
+                self.stop_scan_calls += 1
+
+            async def connect(self, _addr, **_kw):
+                conn = _FakeConnection()
+                self._conn_holder.append(conn)
+                self._conn_ready.set()
+                return conn
+
+        class _FakeTransport:
+            def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+                self.source = SimpleNamespace(terminated=loop.create_future())
+                self.sink = object()
+                self.closed = 0
+
+            async def close(self) -> None:
+                self.closed += 1
+
+        async def _run():
+            loop = asyncio.get_running_loop()
+            transports: list[_FakeTransport] = []
+            devices: list[_FakeDevice] = []
+            conn_holder: list[_FakeConnection] = []
+            conn_ready = asyncio.Event()
+            second_transport_opened = asyncio.Event()
+            init_calls = 0
+
+            async def _fake_open():
+                t = _FakeTransport(loop)
+                transports.append(t)
+                if len(transports) >= 2:
+                    second_transport_opened.set()
+                return t
+
+            def _with_hci(*_args):
+                dev = _FakeDevice(conn_ready, conn_holder)
+                devices.append(dev)
+                return dev
+
+            fake_mods = self._make_fake_bumble()
+            fake_mods["Device"] = SimpleNamespace(with_hci=_with_hci)
+            fake_mods["Peer"] = _FakePeer
+
+            with tempfile.TemporaryDirectory() as td:
+                cfg = MisayConfig(bond_store_path=str(Path(td) / "bonds.json"), usb_moniker="usb:0bda:b851")
+                statuses: list[tuple[str, str]] = []
+                bridge = BleRemoteBridge(
+                    config=cfg,
+                    audio_bridge=None,
+                    input_injector=InputInjector(),
+                    on_state_change=lambda st: statuses.append((st.status, st.last_error)),
+                )
+
+                orig_init = bridge._init_controller
+
+                async def _spy_init(dev):
+                    nonlocal init_calls
+                    init_calls += 1
+                    await orig_init(dev)
+
+                with (
+                    mock.patch.multiple("misay.ble_remote", **fake_mods),
+                    mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                    mock.patch("misay.ble_remote.ensure_controller_firmware", new=mock.AsyncMock(return_value="uploaded")),
+                    mock.patch("misay.ble_remote.save_config"),
+                    mock.patch.object(bridge, "_open_usb_hci", side_effect=_fake_open),
+                    mock.patch.object(bridge, "_init_controller", side_effect=_spy_init),
+                    mock.patch.object(bridge, "_restart_dongle") as restart_mock,
+                ):
+                    task = asyncio.create_task(bridge.run_forever(max_runtime_sec=4.0))
+                    await asyncio.wait_for(conn_ready.wait(), timeout=2.0)
+                    await asyncio.sleep(0.35)
+                    # Simulate USB unplug: source.terminated + host flush + connection disconnection(0)
+                    transports[0].source.terminated.set_result(None)
+                    devices[0].host.emit("flush")
+                    conn_holder[0].emit("disconnection", 0)
+
+                    await asyncio.wait_for(second_transport_opened.wait(), timeout=2.5)
+                    await asyncio.sleep(0.05)
+                    bridge.request_stop()
+                    await task
+
+                    restart_mock.assert_not_called()
+                    self.assertGreaterEqual(len(transports), 2)
+                    self.assertGreaterEqual(transports[0].closed, 1)
+                    self.assertGreaterEqual(init_calls, 2)
+                    self.assertGreaterEqual(devices[1].scan_calls, 1)
+                    self.assertEqual(conn_holder[0].disconnect_calls, 0)
+                    self.assertTrue(any(st == "error" and "已断开" in err for st, err in statuses))
+
+        asyncio.run(_run())
+
+    def test_unplug_while_scanning_aborts_immediately_and_skips_stop_scanning(self):
+        class _FakeHost(self._FakeEmitter):
+            async def reset(self) -> None:
+                return None
+
+            async def send_command(self, _cmd, check_result: bool = False):
+                return SimpleNamespace(return_parameters=SimpleNamespace(bd_addr="6C:1F:F7:91:65:BD/P"))
+
+        class _FakeDevice(self._FakeEmitter):
+            def __init__(self, scanning_started: asyncio.Event, idx: int) -> None:
+                super().__init__()
+                self.host = _FakeHost()
+                self.stop_calls = 0
+                self._scanning_started = scanning_started
+                self._idx = idx
+
+            async def power_on(self) -> None:
+                return None
+
+            async def start_scanning(self, active: bool = True) -> None:
+                if self._idx == 1:
+                    self._scanning_started.set()
+
+            async def stop_scanning(self) -> None:
+                self.stop_calls += 1
+
+        class _FakeTransport:
+            def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+                self.source = SimpleNamespace(terminated=loop.create_future())
+                self.sink = object()
+                self.closed = 0
+
+            async def close(self) -> None:
+                self.closed += 1
+
+        async def _run():
+            loop = asyncio.get_running_loop()
+            transports: list[_FakeTransport] = []
+            devices: list[_FakeDevice] = []
+            scan1_started = asyncio.Event()
+            second_opened = asyncio.Event()
+
+            async def _fake_open():
+                t = _FakeTransport(loop)
+                transports.append(t)
+                if len(transports) >= 2:
+                    second_opened.set()
+                return t
+
+            def _with_hci(*_args):
+                dev = _FakeDevice(scan1_started, len(devices) + 1)
+                devices.append(dev)
+                return dev
+
+            fake_mods = self._make_fake_bumble()
+            fake_mods["Device"] = SimpleNamespace(with_hci=_with_hci)
+
+            with tempfile.TemporaryDirectory() as td:
+                cfg = MisayConfig(bond_store_path=str(Path(td) / "bonds.json"), usb_moniker="usb:0bda:b851")
+                bridge = BleRemoteBridge(config=cfg, audio_bridge=None, input_injector=InputInjector())
+                with (
+                    mock.patch.multiple("misay.ble_remote", **fake_mods),
+                    mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                    mock.patch("misay.ble_remote.ensure_controller_firmware", new=mock.AsyncMock(return_value="uploaded")),
+                    mock.patch("misay.ble_remote.save_config"),
+                    mock.patch.object(bridge, "_open_usb_hci", side_effect=_fake_open),
+                    mock.patch.object(bridge, "_restart_dongle") as restart_mock,
+                ):
+                    task = asyncio.create_task(bridge.run_forever(max_runtime_sec=4.0))
+                    await asyncio.wait_for(scan1_started.wait(), timeout=2.0)
+                    t0 = time.monotonic()
+                    transports[0].source.terminated.set_result(None)
+                    await asyncio.wait_for(second_opened.wait(), timeout=2.0)
+                    elapsed = time.monotonic() - t0
+                    bridge.request_stop()
+                    await task
+
+                    self.assertLess(elapsed, 1.5)
+                    self.assertEqual(devices[0].stop_calls, 0)
+                    self.assertGreaterEqual(transports[0].closed, 1)
+                    restart_mock.assert_not_called()
+
+        asyncio.run(_run())
+
+    def test_command_timeout_in_session_breaks_zombie_loop_and_reopens_transport(self):
+        class CommandTimeoutError(Exception):
+            pass
+
+        class _FakeHost(self._FakeEmitter):
+            async def reset(self) -> None:
+                return None
+
+            async def send_command(self, _cmd, check_result: bool = False):
+                return SimpleNamespace(return_parameters=SimpleNamespace(bd_addr="6C:1F:F7:91:65:BD/P"))
+
+        class _FakeDevice(self._FakeEmitter):
+            def __init__(self, idx: int) -> None:
+                super().__init__()
+                self.host = _FakeHost()
+                self.idx = idx
+                self.scan_calls = 0
+
+            async def power_on(self) -> None:
+                return None
+
+            async def start_scanning(self, active: bool = True) -> None:
+                self.scan_calls += 1
+                if self.idx == 1:
+                    raise CommandTimeoutError()
+
+            async def stop_scanning(self) -> None:
+                return None
+
+        class _FakeTransport:
+            def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+                self.source = SimpleNamespace(terminated=loop.create_future())
+                self.sink = object()
+                self.closed = 0
+
+            async def close(self) -> None:
+                self.closed += 1
+
+        async def _run():
+            loop = asyncio.get_running_loop()
+            transports: list[_FakeTransport] = []
+            devices: list[_FakeDevice] = []
+            second_opened = asyncio.Event()
+
+            async def _fake_open():
+                t = _FakeTransport(loop)
+                transports.append(t)
+                if len(transports) >= 2:
+                    second_opened.set()
+                return t
+
+            def _with_hci(*_args):
+                dev = _FakeDevice(len(devices) + 1)
+                devices.append(dev)
+                return dev
+
+            fake_mods = self._make_fake_bumble()
+            fake_mods["CommandTimeoutError"] = CommandTimeoutError
+            fake_mods["Device"] = SimpleNamespace(with_hci=_with_hci)
+
+            with tempfile.TemporaryDirectory() as td:
+                cfg = MisayConfig(bond_store_path=str(Path(td) / "bonds.json"), usb_moniker="usb:0bda:b851")
+                bridge = BleRemoteBridge(config=cfg, audio_bridge=None, input_injector=InputInjector())
+                with (
+                    mock.patch.multiple("misay.ble_remote", **fake_mods),
+                    mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                    mock.patch("misay.ble_remote.ensure_controller_firmware", new=mock.AsyncMock(return_value="uploaded")),
+                    mock.patch("misay.ble_remote.save_config"),
+                    mock.patch.object(bridge, "_open_usb_hci", side_effect=_fake_open),
+                    mock.patch.object(bridge, "_restart_dongle") as restart_mock,
+                ):
+                    task = asyncio.create_task(bridge.run_forever(max_runtime_sec=4.0))
+                    await asyncio.wait_for(second_opened.wait(), timeout=2.0)
+                    bridge.request_stop()
+                    await task
+
+                    self.assertEqual(devices[0].scan_calls, 1)
+                    self.assertGreaterEqual(transports[0].closed, 1)
+                    restart_mock.assert_not_called()
+
+        asyncio.run(_run())
+
+    def test_explicit_reconnect_and_clear_bond_reset_transport(self):
+        class _FakeHost(self._FakeEmitter):
+            async def reset(self) -> None:
+                return None
+
+            async def send_command(self, _cmd, check_result: bool = False):
+                return SimpleNamespace(return_parameters=SimpleNamespace(bd_addr="6C:1F:F7:91:65:BD/P"))
+
+        class _FakeDevice(self._FakeEmitter):
+            def __init__(self, idx: int, on_scan) -> None:
+                super().__init__()
+                self.host = _FakeHost()
+                self.idx = idx
+                self._on_scan = on_scan
+
+            async def power_on(self) -> None:
+                return None
+
+            async def start_scanning(self, active: bool = True) -> None:
+                self._on_scan(self.idx)
+
+            async def stop_scanning(self) -> None:
+                return None
+
+        class _FakeTransport:
+            def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+                self.source = SimpleNamespace(terminated=loop.create_future())
+                self.sink = object()
+                self.closed = 0
+
+            async def close(self) -> None:
+                self.closed += 1
+
+        async def _run():
+            loop = asyncio.get_running_loop()
+            transports: list[_FakeTransport] = []
+            scan_events = {1: asyncio.Event(), 2: asyncio.Event(), 3: asyncio.Event()}
+
+            async def _fake_open():
+                t = _FakeTransport(loop)
+                transports.append(t)
+                return t
+
+            def _with_hci(*_args):
+                idx = len(transports)
+                return _FakeDevice(idx, lambda i: scan_events[i].set() if i in scan_events else None)
+
+            fake_mods = self._make_fake_bumble()
+            fake_mods["Device"] = SimpleNamespace(with_hci=_with_hci)
+
+            with tempfile.TemporaryDirectory() as td:
+                bond_p = Path(td) / "bonds.json"
+                bond_p.write_text("{}", encoding="utf-8")
+                cfg = MisayConfig(
+                    bond_store_path=str(bond_p),
+                    target_address="18:BF:1C:EB:89:99",
+                    usb_moniker="usb:0bda:b851",
+                )
+                statuses: list[str] = []
+                bridge = BleRemoteBridge(
+                    config=cfg,
+                    audio_bridge=None,
+                    input_injector=InputInjector(),
+                    on_state_change=lambda st: statuses.append(st.status),
+                )
+                with (
+                    mock.patch.multiple("misay.ble_remote", **fake_mods),
+                    mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                    mock.patch("misay.ble_remote.ensure_controller_firmware", new=mock.AsyncMock(return_value="uploaded")),
+                    mock.patch("misay.ble_remote.save_config"),
+                    mock.patch.object(bridge, "_open_usb_hci", side_effect=_fake_open),
+                    mock.patch.object(bridge, "_restart_dongle") as restart_mock,
+                ):
+                    task = asyncio.create_task(bridge.run_forever(max_runtime_sec=4.0))
+                    await asyncio.wait_for(scan_events[1].wait(), timeout=2.0)
+
+                    bridge.request_reconnect(reset_transport=True)
+                    await asyncio.wait_for(scan_events[2].wait(), timeout=2.0)
+
+                    bridge.clear_bond_and_reconnect()
+                    await asyncio.wait_for(scan_events[3].wait(), timeout=2.0)
+
+                    bridge.request_stop()
+                    await task
+
+                    self.assertFalse(bond_p.exists())
+                    self.assertEqual(cfg.target_address, "")
+                    self.assertGreaterEqual(transports[0].closed, 1)
+                    self.assertGreaterEqual(transports[1].closed, 1)
+                    self.assertNotIn("error", statuses)
+                    restart_mock.assert_not_called()
+
+        asyncio.run(_run())
+
+    def test_open_usb_hci_classifies_unplugged_vs_new_port_oem_vs_new_port_winusb(self):
+        from misay.ble_remote import _DongleDisconnectedError, _DongleNeedsTakeoverError
+
+        async def _run():
+            cfg = MisayConfig(
+                usb_moniker="usb:0bda:b851",
+                dongle_instance_id=r"USB\VID_0BDA&PID_B851&MI_00\OLD_PORT",
+            )
+            bridge = BleRemoteBridge(config=cfg, audio_bridge=None, input_injector=InputInjector())
+
+            # 1. Unrelated built-in Intel BT present while configured 0bda:b851 is absent
+            with (
+                mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                mock.patch("misay.ble_remote.open_transport", new=mock.AsyncMock(side_effect=RuntimeError("not found"))),
+                mock.patch(
+                    "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
+                    return_value=[
+                        {
+                            "vid": "8087",
+                            "pid": "0032",
+                            "moniker": "usb:8087:0032",
+                            "instance_id": r"USB\VID_8087&PID_0032\BUILTIN",
+                            "is_winusb": False,
+                        }
+                    ],
+                ),
+            ):
+                with self.assertRaises(_DongleDisconnectedError):
+                    await bridge._open_usb_hci()
+
+            # 2. Matching 0bda:b851 returned on OEM driver (e.g. moved to a new USB port)
+            with (
+                mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                mock.patch("misay.ble_remote.open_transport", new=mock.AsyncMock(side_effect=RuntimeError("not found"))),
+                mock.patch(
+                    "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
+                    return_value=[
+                        {
+                            "vid": "0bda",
+                            "pid": "b851",
+                            "moniker": "usb:0bda:b851",
+                            "instance_id": r"USB\VID_0BDA&PID_B851&MI_00\NEW_OEM_PORT",
+                            "is_winusb": False,
+                        }
+                    ],
+                ),
+            ):
+                with self.assertRaises(_DongleNeedsTakeoverError):
+                    await bridge._open_usb_hci()
+
+            # 3. Matching 0bda:b851 present with WinUSB on a new instance_id -> updates config and succeeds on retry
+            fake_tr = object()
+            open_mock = mock.AsyncMock(side_effect=[RuntimeError("settling"), RuntimeError("settling!"), fake_tr])
+            save_mock = mock.Mock()
+            with (
+                mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                mock.patch("misay.ble_remote.open_transport", new=open_mock),
+                mock.patch("misay.ble_remote.save_config", new=save_mock),
+                mock.patch(
+                    "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
+                    return_value=[
+                        {
+                            "vid": "0bda",
+                            "pid": "b851",
+                            "moniker": "usb:0bda:b851",
+                            "instance_id": r"USB\VID_0BDA&PID_B851&MI_00\NEW_WINUSB_PORT",
+                            "is_winusb": True,
+                        }
+                    ],
+                ),
+            ):
+                res = await bridge._open_usb_hci()
+                self.assertIs(res, fake_tr)
+                self.assertEqual(cfg.dongle_instance_id, r"USB\VID_0BDA&PID_B851&MI_00\NEW_WINUSB_PORT")
+                save_mock.assert_called_once()
+
+        asyncio.run(_run())
+
+    def test_close_transport_safely_timeout_and_fallback_cleanup(self):
+        async def _run():
+            bridge = BleRemoteBridge(config=MisayConfig(), audio_bridge=None, input_injector=InputInjector())
+
+            # 1. Timeout must NOT close device/context while event_thread may still run
+            dev_timeout = mock.Mock()
+            ctx_timeout = mock.Mock()
+
+            async def _hang():
+                await asyncio.sleep(5.0)
+
+            hung_tr = SimpleNamespace(
+                close=_hang,
+                event_thread=SimpleNamespace(is_alive=lambda: True),
+                device=dev_timeout,
+                context=ctx_timeout,
+            )
+            await bridge._close_transport_safely(hung_tr, timeout=0.05)
+            dev_timeout.close.assert_not_called()
+            ctx_timeout.close.assert_not_called()
+
+            # 2. Exception after event_thread stopped -> closes device & context
+            dev_dead = mock.Mock()
+            ctx_dead = mock.Mock()
+
+            async def _fail_release():
+                raise RuntimeError("USBErrorNoDevice")
+
+            dead_tr = SimpleNamespace(
+                close=_fail_release,
+                event_thread=SimpleNamespace(is_alive=lambda: False),
+                device=dev_dead,
+                context=ctx_dead,
+            )
+            await bridge._close_transport_safely(dead_tr, timeout=0.5)
+            dev_dead.close.assert_called_once()
+            ctx_dead.close.assert_called_once()
+
+            # 3. Exception while event_thread is still alive -> does NOT close native handles
+            dev_alive = mock.Mock()
+            ctx_alive = mock.Mock()
+            alive_tr = SimpleNamespace(
+                close=_fail_release,
+                event_thread=SimpleNamespace(is_alive=lambda: True),
+                device=dev_alive,
+                context=ctx_alive,
+            )
+            await bridge._close_transport_safely(alive_tr, timeout=0.5)
+            dev_alive.close.assert_not_called()
+            ctx_alive.close.assert_not_called()
+
+        asyncio.run(_run())
+
+    def test_ensure_controller_firmware_propagates_timeout_and_cold_boot_failure(self):
+        import logging
+        from misay.rtk_v2_firmware import ensure_controller_firmware
+
+        def _make_host(lmp_sub: int):
+            async def _send(_cmd, check_result: bool = False):
+                return SimpleNamespace(
+                    return_parameters=SimpleNamespace(
+                        hci_version=12,
+                        hci_subversion=0x0001,
+                        lmp_version=12,
+                        lmp_subversion=lmp_sub,
+                        company_identifier=0x005D,
+                    )
+                )
+
+            return SimpleNamespace(send_command=_send)
+
+        class _FakeProvider:
+            def __init__(self, exc: Exception) -> None:
+                self.name = "fake_fw"
+                self.source = "test"
+                self._exc = exc
+
+            def matches(self, _info) -> bool:
+                return True
+
+            async def ensure_loaded(self, _host, _info, _ctx) -> str:
+                raise self._exc
+
+        fake_bumble = SimpleNamespace(
+            hci=SimpleNamespace(HCI_Read_Local_Version_Information_Command=lambda: object())
+        )
+        logger = logging.getLogger("misay.test.fw")
+
+        async def _run():
+            with mock.patch.dict("sys.modules", {"bumble": fake_bumble}):
+                # TimeoutError must propagate even for non-0x8851
+                with mock.patch(
+                    "misay.plugins.loader.load_firmware_providers",
+                    return_value=[_FakeProvider(TimeoutError("hci timeout"))],
+                ):
+                    with self.assertRaises(TimeoutError):
+                        await ensure_controller_firmware(_make_host(0x2405), "", logger)
+
+                # Cold-boot 0x8851 failure must propagate instead of returning already_loaded
+                with mock.patch(
+                    "misay.plugins.loader.load_firmware_providers",
+                    return_value=[_FakeProvider(FileNotFoundError("fw missing"))],
+                ):
+                    with self.assertRaises(FileNotFoundError):
+                        await ensure_controller_firmware(_make_host(0x8851), "", logger)
+
+                # Non-timeout error for warm/non-0x8851 controller still falls back
+                with mock.patch(
+                    "misay.plugins.loader.load_firmware_providers",
+                    return_value=[_FakeProvider(RuntimeError("non-fatal"))],
+                ):
+                    res = await ensure_controller_firmware(_make_host(0x2405), "", logger)
+                    self.assertEqual(res, "already_loaded")
+
+        asyncio.run(_run())
+
+
 if __name__ == "__main__":
     unittest.main()

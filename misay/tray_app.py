@@ -197,7 +197,10 @@ class MisayTrayApp:
 
     def _reconnect(self, _icon, _item) -> None:
         self.logger.info("Tray reconnect requested")
-        self.ble_bridge.request_reconnect()
+        try:
+            self.ble_bridge.request_reconnect(reset_transport=True)
+        except TypeError:
+            self.ble_bridge.request_reconnect()
 
     def _toggle_autostart(self, _icon, _item) -> None:
         target = not bool(self._get_autostart())

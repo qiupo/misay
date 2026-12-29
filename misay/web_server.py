@@ -696,7 +696,10 @@ class ControlPanelServer:
 
                 if path == "/api/actions/reconnect":
                     if srv.ble_bridge is not None:
-                        srv.ble_bridge.request_reconnect()
+                        try:
+                            srv.ble_bridge.request_reconnect(reset_transport=True)
+                        except TypeError:
+                            srv.ble_bridge.request_reconnect()
                     self._send_json(200, {"ok": True})
                     return
 

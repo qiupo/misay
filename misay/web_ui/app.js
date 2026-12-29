@@ -851,7 +851,7 @@
     pairBadge.className = step3Done ? "badge badge-ok" : (ble.status === "scanning" ? "badge badge-accent" : "badge badge-pending");
     pairBadge.textContent = step3Done ? "已连接" : (appState.bond_exists ? "已配对（待唤醒）" : (ble.status === "scanning" ? "正在扫描…" : "未配对"));
     document.getElementById("wiz-pair-details").textContent =
-      `目标遥控器：${appState.config.target_address || "自动扫描发现"} · 配对密钥：${appState.bond_exists ? "已保存" : "无"} · 状态：${STATUS_TEXT[ble.status] || ble.status}`;
+      `目标遥控器：${appState.config.target_address || "自动扫描发现"} · 配对密钥：${appState.bond_exists ? "已保存" : "无"} · 状态：${STATUS_TEXT[ble.status] || ble.status}${ble.status === "error" && ble.last_error ? ` · ${ble.last_error}` : ""}`;
 
     const repoLink = document.getElementById("link-github-repo");
     if (repoLink && appState.repo_url) repoLink.href = appState.repo_url;
@@ -891,6 +891,12 @@
     if (setupDot) setupDot.hidden = !needsSetup;
     const reminder = document.getElementById("setup-reminder-banner");
     if (reminder) reminder.hidden = !needsSetup;
+
+    const bleErrBanner = document.getElementById("ble-error-banner");
+    const bleErrText = document.getElementById("ble-error-text");
+    const showBleErr = status === "error" && Boolean(ble.last_error);
+    if (bleErrBanner) bleErrBanner.hidden = !showBleErr;
+    if (bleErrText) bleErrText.textContent = showBleErr ? ble.last_error : "";
 
     document.getElementById("stat-frames").textContent = String(ble.frames_total || 0);
     document.getElementById("stat-drops").textContent = String(ble.drops_total || 0);
@@ -1055,6 +1061,9 @@
     } catch (e) {
       showToast(`重连失败：${e.message}`);
     }
+  });
+  document.getElementById("btn-ble-error-retry")?.addEventListener("click", () => {
+    document.getElementById("btn-reconnect").click();
   });
   document.getElementById("btn-pair-reconnect").addEventListener("click", async () => {
     try {
