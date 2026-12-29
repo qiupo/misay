@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <clipPath id="misay-squircle-clip">
+      <rect x="28" y="28" width="456" height="456" rx="112"/>
+    </clipPath>
+    <linearGradient id="misay-bg-grad" x1="256" y1="28" x2="256" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2A2C32"/>
+      <stop offset="52%" stop-color="#1C1D20"/>
+      <stop offset="100%" stop-color="#121316"/>
+    </linearGradient>
+    <radialGradient id="misay-ambient-glow" cx="348" cy="204" r="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6A13" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#FF6A13" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="misay-remote-grad" x1="194" y1="84" x2="194" y2="428" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF9F6"/>
+      <stop offset="100%" stop-color="#ECE9E2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base squircle tile with warm ambient glow -->
+  <g clip-path="url(#misay-squircle-clip)">
+    <rect x="28" y="28" width="456" height="456" fill="url(#misay-bg-grad)"/>
+    <rect x="28" y="28" width="456" height="456" fill="url(#misay-ambient-glow)"/>
+  </g>
+
+  <!-- Specular hairline rim -->
+  <rect x="31" y="31" width="450" height="450" rx="109" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
+
+  <!-- Slim Xiaomi TV 4S remote silhouette -->
+  <rect x="122" y="84" width="144" height="344" rx="48" fill="url(#misay-remote-grad)"/>
+  <!-- Top mic pinhole pill -->
+  <rect x="180" y="114" width="28" height="8" rx="4" fill="#23252A" fill-opacity="0.45"/>
+  <!-- Circular D-pad cutout -->
+  <circle cx="194" cy="202" r="44" fill="#1C1D20"/>
+  <!-- Glowing Signal Orange voice core -->
+  <circle cx="194" cy="202" r="20" fill="#FF6A13"/>
+  <circle cx="188" cy="196" r="6" fill="#FFA062" fill-opacity="0.45"/>
+  <!-- 3 horizontal control dots -->
+  <circle cx="160" cy="290" r="9.5" fill="#23252A"/>
+  <circle cx="194" cy="290" r="9.5" fill="#23252A"/>
+  <circle cx="228" cy="290" r="9.5" fill="#23252A"/>
+  <!-- Vertical volume rocker pill -->
+  <rect x="181" y="326" width="26" height="62" rx="13" fill="#23252A"/>
+
+  <!-- Wireless voice wave arcs -->
+  <path d="M 296.8 132.7 A 124 124 0 0 1 296.8 271.3" stroke="#FF6A13" stroke-width="24" stroke-linecap="round"/>
+  <path d="M 339.6 96.2 A 180 180 0 0 1 339.6 307.8" stroke="#FF8133" stroke-opacity="0.88" stroke-width="24" stroke-linecap="round"/>
+</svg>

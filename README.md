@@ -1,11 +1,15 @@
 <div align="center">
 
+<p>
+  <img src="docs/logo.svg" width="96" height="96" alt="Misay Logo">
+</p>
+
 # Misay
 
 将闲置的小米电视 4S 蓝牙语音遥控器（`2717:32B8`）接入 Windows，作为无线语音输入麦克风与 12 键自定义快捷键控制器使用。
 
 <p>
-  <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-0f766e?style=flat-square" alt="项目首页"></a>
+  <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-FF6A13?style=flat-square" alt="项目首页"></a>
   <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.0.0-1e293b?style=flat-square" alt="版本 v1.0.0"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.13+">

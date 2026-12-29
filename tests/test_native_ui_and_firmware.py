@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from misay.config import MisayConfig, save_config
-from misay.icon_assets import save_ico
+from misay.icon_assets import ICON_VERSION, draw_icon, draw_tray_icon, save_ico
 from misay.input_injector import InputInjector
 from misay.paths import get_icon_path
 from misay.rtk_v2_firmware import (
@@ -77,6 +77,59 @@ class TestIconAssets(unittest.TestCase):
                 self.assertIsNotNone(ico)
                 self.assertTrue(ico.exists())
                 self.assertEqual(ico.read_bytes()[:4], b"\x00\x00\x01\x00")
+                stamp = data_dir / ".misay.ico.version"
+                self.assertTrue(stamp.exists())
+                self.assertEqual(stamp.read_text(encoding="utf-8").strip(), ICON_VERSION)
+
+    def test_get_icon_path_regenerates_stale_cached_icon(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            cached = data_dir / "misay.ico"
+            stamp = data_dir / ".misay.ico.version"
+            stale_bytes = b"\x00\x00\x01\x00stale-old-icon"
+            for old_stamp in (None, "1"):
+                cached.write_bytes(stale_bytes)
+                if old_stamp is None:
+                    stamp.unlink(missing_ok=True)
+                else:
+                    stamp.write_text(old_stamp, encoding="utf-8")
+                with (
+                    mock.patch("misay.paths.resource_path", return_value=data_dir / "missing.ico"),
+                    mock.patch("misay.paths.get_data_dir", return_value=data_dir),
+                ):
+                    ico = get_icon_path()
+                self.assertEqual(ico, cached)
+                new_bytes = cached.read_bytes()
+                self.assertNotEqual(new_bytes, stale_bytes)
+                self.assertGreater(len(new_bytes), 1000)
+                self.assertEqual(new_bytes[:4], b"\x00\x00\x01\x00")
+                self.assertEqual(stamp.read_text(encoding="utf-8").strip(), ICON_VERSION)
+
+    def test_draw_icon_uses_graphite_and_signal_palette(self):
+        img = draw_icon(256).convert("RGBA")
+        self.assertEqual(img.size, (256, 256))
+        pixels = list(img.getdata())
+        has_graphite = any(a > 240 and 20 <= r <= 48 and 20 <= g <= 48 and 22 <= b <= 52 for r, g, b, a in pixels)
+        has_signal_orange = any(a > 240 and r > 220 and 70 <= g <= 150 and b < 60 for r, g, b, a in pixels)
+        has_legacy_teal = any(a > 200 and abs(r - 15) <= 6 and abs(g - 118) <= 6 and abs(b - 110) <= 6 for r, g, b, a in pixels)
+        self.assertTrue(has_graphite, "Expected dark graphite pixels in draw_icon()")
+        self.assertTrue(has_signal_orange, "Expected Signal Orange pixels in draw_icon()")
+        self.assertFalse(has_legacy_teal, "Legacy teal #0f766e pixels should not appear in draw_icon()")
+
+    def test_draw_tray_icon_all_states(self):
+        for status in ("connected", "recording", "always_on", "connecting", "paused", "error", "scanning"):
+            img = draw_tray_icon(status, size=64)
+            self.assertEqual(img.mode, "RGBA")
+            self.assertEqual(img.size, (64, 64))
+
+    def test_logo_svgs_and_readme_reference(self):
+        docs_logo = ROOT / "docs" / "logo.svg"
+        web_favicon = ROOT / "misay" / "web_ui" / "favicon.svg"
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertTrue(docs_logo.is_file())
+        self.assertTrue(web_favicon.is_file())
+        self.assertEqual(docs_logo.read_text(encoding="utf-8"), web_favicon.read_text(encoding="utf-8"))
+        self.assertIn("docs/logo.svg", readme)
 
 
 class TestUiWindow(unittest.TestCase):
@@ -320,6 +373,20 @@ class TestFirmwareWebEndpoints(unittest.TestCase):
                     self.assertEqual(code, 200)
                     self.assertIn("firmware", state)
                     self.assertFalse(state["firmware"]["has_rtl8851b"])
+
+                    # Favicons are served without stale HTTP caching
+                    with urllib.request.urlopen(f"{base}/favicon.svg", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("image/svg+xml", resp.headers.get("Content-Type", ""))
+                        self.assertEqual(resp.headers.get("Cache-Control", ""), "no-store")
+                        svg_body = resp.read().decode("utf-8")
+                        self.assertIn("#FF6A13", svg_body)
+
+                    with urllib.request.urlopen(f"{base}/favicon.ico", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("image/x-icon", resp.headers.get("Content-Type", ""))
+                        self.assertEqual(resp.headers.get("Cache-Control", ""), "no-store")
+                        self.assertEqual(resp.read()[:4], b"\x00\x00\x01\x00")
 
                     # Invalid payload -> 400
                     with self.assertRaises(urllib.error.HTTPError) as ctx_bad:

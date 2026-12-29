@@ -146,49 +146,44 @@ def get_bundled_vbcable_zip() -> Optional[Path]:
     return None
 
 
-def get_icon_path() -> Optional[Path]:
-    p = resource_path("resources", "misay.ico")
+def _ensure_cached_icon(filename: str, generator) -> Optional[Path]:
+    p = resource_path("resources", filename)
     if p.exists():
         return p
-    cached = get_data_dir() / "misay.ico"
-    if not cached.exists():
-        try:
-            from misay.icon_assets import save_ico
+    from misay.icon_assets import ICON_VERSION
 
-            save_ico(cached)
+    data_dir = get_data_dir()
+    cached = data_dir / filename
+    stamp = data_dir / f".{filename}.version"
+    try:
+        current_ver = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
+    except OSError:
+        current_ver = ""
+    if not cached.exists() or current_ver != ICON_VERSION:
+        try:
+            generator(cached)
+            stamp.write_text(ICON_VERSION, encoding="utf-8")
         except Exception:
-            return None
+            return cached if cached.exists() else None
     return cached if cached.exists() else None
+
+
+def get_icon_path() -> Optional[Path]:
+    from misay.icon_assets import save_ico
+
+    return _ensure_cached_icon("misay.ico", save_ico)
 
 
 def get_png_icon_path() -> Optional[Path]:
-    p = resource_path("resources", "misay.png")
-    if p.exists():
-        return p
-    cached = get_data_dir() / "misay.png"
-    if not cached.exists():
-        try:
-            from misay.icon_assets import save_png
+    from misay.icon_assets import save_png
 
-            save_png(cached)
-        except Exception:
-            return None
-    return cached if cached.exists() else None
+    return _ensure_cached_icon("misay.png", save_png)
 
 
 def get_icns_icon_path() -> Optional[Path]:
-    p = resource_path("resources", "misay.icns")
-    if p.exists():
-        return p
-    cached = get_data_dir() / "misay.icns"
-    if not cached.exists():
-        try:
-            from misay.icon_assets import save_icns
+    from misay.icon_assets import save_icns
 
-            save_icns(cached)
-        except Exception:
-            return None
-    return cached if cached.exists() else None
+    return _ensure_cached_icon("misay.icns", save_icns)
 
 
 def migrate_legacy_data_dir() -> list[str]:

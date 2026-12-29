@@ -502,6 +502,9 @@ class ControlPanelServer:
                 if path == "/app.js":
                     self._serve_static("app.js", "application/javascript")
                     return
+                if path == "/favicon.svg":
+                    self._serve_static("favicon.svg", "image/svg+xml")
+                    return
                 if path == "/favicon.ico":
                     ico = get_icon_path()
                     if ico and ico.exists():
@@ -509,6 +512,7 @@ class ControlPanelServer:
                         self.send_response(200)
                         self.send_header("Content-Type", "image/x-icon")
                         self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Cache-Control", "no-store")
                         self.end_headers()
                         self.wfile.write(body)
                         return

@@ -13,7 +13,7 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Callable, Optional
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 if TYPE_CHECKING:
     import pystray
@@ -28,27 +28,11 @@ from misay.ble_remote import BleRemoteBridge, RemoteState
 from misay.config import MIC_MODES, MisayConfig, get_platform_voice_presets, save_config
 
 
+from misay.icon_assets import draw_tray_icon
+
+
 def _make_tray_icon(status: str) -> Image.Image:
-    palette = {
-        "connected": "#16a34a",
-        "recording": "#ef4444",
-        "always_on": "#06b6d4",
-        "error": "#f59e0b",
-        "paused": "#f59e0b",
-        "connecting": "#3b82f6",
-        "scanning": "#64748b",
-        "starting": "#64748b",
-        "unconfigured": "#64748b",
-    }
-    bg = palette.get(status, "#64748b")
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.ellipse((4, 4, 60, 60), fill=bg)
-    draw.rounded_rectangle((24, 15, 40, 37), radius=8, fill="#ffffff")
-    draw.arc((18, 22, 46, 44), start=0, end=180, fill="#ffffff", width=4)
-    draw.line((32, 44, 32, 51), fill="#ffffff", width=4)
-    draw.line((24, 51, 40, 51), fill="#ffffff", width=4)
-    return img
+    return draw_tray_icon(status, size=64)
 
 
 _STATUS_LABELS = {
