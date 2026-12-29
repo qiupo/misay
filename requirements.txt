@@ -9,8 +9,9 @@ numpy==2.5.5
 pystray==0.19.5
 Pillow==13.0.0
 cryptography>=44.0.0
-pywebview>=6.0,<7.0; sys_platform == "win32"
+pywebview>=6.0,<7.0; sys_platform == "win32" or sys_platform == "darwin"
 pythonnet>=3.0.5; sys_platform == "win32"
+bleak>=0.22.3,<4.0; sys_platform == "darwin"
 
 # Optional build dependency
 # pyinstaller==6.22.3

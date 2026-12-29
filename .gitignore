@@ -17,3 +17,9 @@ config.json
 runtime.json
 audio_defaults_backup.json
 resources/
+*.pkg
+*.icns
+*.dmg
+ui_window.json
+misay.lock
+misay-ui.lock

@@ -14,6 +14,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -24,7 +25,13 @@ from ctypes import byref, c_uint32
 from pathlib import Path
 from typing import List, Optional
 
-from misay.paths import get_data_dir, get_icon_path, get_ui_window_state_path, is_frozen
+from misay.paths import (
+    get_data_dir,
+    get_icon_path,
+    get_png_icon_path,
+    get_ui_window_state_path,
+    is_frozen,
+)
 from misay.proc_utils import popen_hidden
 
 APP_USER_MODEL_ID = "Misay.RemoteBridge.App"
@@ -55,11 +62,19 @@ _SW_RESTORE = 9
 _LOADED_HICONS: List[int] = []
 _UI_LAUNCH_LOCK = threading.Lock()
 _UI_SUBPROC: Optional[subprocess.Popen] = None
+_POSIX_UI_LOCK = None
 
 
 def _acquire_ui_mutex() -> Optional[int]:
-    """Acquire per-session UI window mutex so only one control panel window can exist."""
+    """Acquire per-session UI window lock so only one control panel window can exist."""
+    global _POSIX_UI_LOCK
     if sys.platform != "win32":
+        from misay.mac_platform import acquire_posix_lock
+
+        lock = acquire_posix_lock(get_data_dir() / "misay-ui.lock")
+        if lock is None:
+            return None
+        _POSIX_UI_LOCK = lock
         return 1
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype = ctypes.c_void_p
@@ -75,6 +90,12 @@ def _acquire_ui_mutex() -> Optional[int]:
 
 
 def _release_ui_mutex(handle: Optional[int]) -> None:
+    global _POSIX_UI_LOCK
+    if sys.platform != "win32":
+        if _POSIX_UI_LOCK is not None:
+            _POSIX_UI_LOCK.release()
+            _POSIX_UI_LOCK = None
+        return
     if sys.platform == "win32" and handle:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
@@ -83,7 +104,9 @@ def _release_ui_mutex(handle: Optional[int]) -> None:
 
 def _is_ui_mutex_held() -> bool:
     if sys.platform != "win32":
-        return False
+        from misay.mac_platform import is_posix_lock_held
+
+        return is_posix_lock_held(get_data_dir() / "misay-ui.lock")
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.OpenMutexW.restype = ctypes.c_void_p
     k32.OpenMutexW.argtypes = [c_uint32, ctypes.c_int, ctypes.c_wchar_p]
@@ -180,8 +203,8 @@ def is_allowed_ui_url(url: str) -> bool:
 
 
 def can_use_native_ui() -> bool:
-    """Return True when running on Windows with pywebview importable."""
-    if sys.platform != "win32":
+    """Return True when running on Windows or macOS with pywebview importable."""
+    if sys.platform not in ("win32", "darwin"):
         return False
     try:
         return importlib.util.find_spec("webview") is not None
@@ -197,9 +220,34 @@ def build_ui_launch_command(url: str) -> List[str]:
 
 
 def open_browser_app_window(url: str, logger: Optional[logging.Logger] = None) -> None:
-    """Fallback: open URL in a chromeless Edge/Chrome app window or default browser."""
+    """Fallback: open URL in a chromeless Chrome/Edge app window or default browser."""
     log = logger or logging.getLogger("misay.ui")
-    if sys.platform == "win32":
+    if sys.platform == "darwin":
+        profile_dir = get_data_dir() / "WebUIProfile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ]
+        for exe in candidates:
+            if os.path.exists(exe):
+                try:
+                    popen_hidden(
+                        [
+                            exe,
+                            f"--app={url}",
+                            f"--user-data-dir={profile_dir}",
+                            f"--window-size={DEFAULT_WIDTH},{DEFAULT_HEIGHT}",
+                            "--disable-features=Translate",
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    log.info("Opened fallback macOS app window via %s", exe)
+                    return
+                except Exception as exc:
+                    log.warning("Failed launching %s: %r", exe, exc)
+    elif sys.platform == "win32":
         profile_dir = get_data_dir() / "WebUIProfile"
         profile_dir.mkdir(parents=True, exist_ok=True)
         candidates = [
@@ -288,8 +336,53 @@ def _read_validated_ui_hwnd() -> Optional[int]:
         return None
 
 
+def _read_validated_ui_pid_mac() -> Optional[int]:
+    if sys.platform != "darwin":
+        return None
+    p = get_ui_window_state_path()
+    if not p.exists():
+        return None
+    try:
+        info = json.loads(p.read_text(encoding="utf-8"))
+        pid = int(info.get("pid", 0))
+    except Exception:
+        _clear_ui_window_state()
+        return None
+    if pid <= 0:
+        _clear_ui_window_state()
+        return None
+    if not _is_ui_mutex_held():
+        _clear_ui_window_state(pid)
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        _clear_ui_window_state(pid)
+        return None
+    from misay.mac_platform import macos_process_image_basename
+
+    base = macos_process_image_basename(pid)
+    if base and not (base.startswith("misay") or base.startswith("python")):
+        _clear_ui_window_state(pid)
+        return None
+    return pid
+
+
 def focus_existing_ui_window() -> bool:
     """Bring an already-open native Misay UI window to the foreground."""
+    if sys.platform == "darwin":
+        pid = _read_validated_ui_pid_mac()
+        if not pid or pid == os.getpid():
+            return False
+        try:
+            import AppKit  # type: ignore[import-not-found]
+
+            app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None:
+                return bool(app.activateWithOptions_(1 << 1))
+        except Exception:
+            return False
+        return False
     hwnd = _read_validated_ui_hwnd() or _find_any_misay_ui_hwnd()
     if not hwnd:
         return False
@@ -320,6 +413,17 @@ def focus_existing_ui_window() -> bool:
 
 def close_existing_ui_window() -> None:
     """Gracefully ask any open native Misay UI window to close."""
+    if sys.platform == "darwin":
+        pid = _read_validated_ui_pid_mac()
+        if not pid or pid == os.getpid():
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        finally:
+            _clear_ui_window_state(pid)
+        return
     hwnd = _read_validated_ui_hwnd()
     if not hwnd:
         return
@@ -525,7 +629,23 @@ def run_ui_window(url: str) -> int:
                 if branded["done"]:
                     return
                 branded["done"] = True
-                _apply_native_window_branding(window, ico_path, log)
+                if sys.platform == "darwin":
+                    _write_ui_window_state(os.getpid())
+                    try:
+                        import AppKit  # type: ignore[import-not-found]
+
+                        ns_app = AppKit.NSApplication.sharedApplication()
+                        ns_app.setActivationPolicy_(0)
+                        png_path = get_png_icon_path()
+                        if png_path is not None and png_path.exists():
+                            img = AppKit.NSImage.alloc().initWithContentsOfFile_(str(png_path))
+                            if img is not None:
+                                ns_app.setApplicationIconImage_(img)
+                        ns_app.activateIgnoringOtherApps_(True)
+                    except Exception as exc:
+                        log.debug("macOS native window branding skipped: %r", exc)
+                else:
+                    _apply_native_window_branding(window, ico_path, log)
 
             if hasattr(window.events, "before_show"):
                 window.events.before_show += _on_branding
@@ -534,13 +654,18 @@ def run_ui_window(url: str) -> int:
             if hasattr(window.events, "closed"):
                 window.events.closed += lambda *_args: _clear_ui_window_state(os.getpid())
 
+            if sys.platform == "darwin":
+                _write_ui_window_state(os.getpid())
+
+            start_kwargs = {
+                "private_mode": False,
+                "storage_path": str(storage_dir),
+                "debug": False,
+            }
+            if sys.platform == "win32":
+                start_kwargs["gui"] = "edgechromium"
             try:
-                webview.start(
-                    gui="edgechromium",
-                    private_mode=False,
-                    storage_path=str(storage_dir),
-                    debug=False,
-                )
+                webview.start(**start_kwargs)
             finally:
                 _clear_ui_window_state(os.getpid())
             return 0

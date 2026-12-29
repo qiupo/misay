@@ -23,6 +23,7 @@ hiddenimports = [
     "cryptography",
     "misay.web_server",
     "misay.ui_window",
+    "misay.window_focus",
     "misay.icon_assets",
     "misay.winusb_manager",
     "misay.vbcable_manager",

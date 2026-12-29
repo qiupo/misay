@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from misay import REPO_URL, __version__, audio_policy, ui_window, vbcable_manager, winusb_manager
-from misay.config import DEFAULT_BUTTON_MAPPINGS, MIC_MODES, VOICE_PRESETS, MisayConfig, save_config
+from misay.config import (
+    DEFAULT_BUTTON_MAPPINGS,
+    MIC_MODES,
+    VOICE_PRESETS,
+    MisayConfig,
+    get_platform_voice_presets,
+    sanitize_focus_rules,
+    save_config,
+)
 from misay.input_injector import describe_button_mappings_behavior
 from misay.paths import (
     get_config_path,
@@ -43,7 +51,7 @@ from misay.rtk_v2_firmware import (
 
 
 _MAX_JSON_BYTES = 4 * 1024 * 1024
-_MAX_VBCABLE_IMPORT_JSON_BYTES = 15 * 1024 * 1024
+_MAX_VBCABLE_IMPORT_JSON_BYTES = 25 * 1024 * 1024
 
 
 class _PayloadTooLargeError(Exception):
@@ -98,9 +106,9 @@ def ping_existing_instance(timeout: float = 0.8) -> Optional[str]:
 
 
 def open_app_window(url: str, logger: Optional[logging.Logger] = None) -> None:
-    """Open URL in the single native Edge WebView2 window, falling back cleanly if unavailable."""
+    """Open URL in the single native control panel window, falling back cleanly if unavailable."""
     log = logger or logging.getLogger("misay.web")
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         if ui_window.focus_existing_ui_window():
             log.info("Focused existing native control panel window")
             return
@@ -251,6 +259,7 @@ class ControlPanelServer:
         bond_exists = Path(self.config.bond_store_path).exists()
         data: Dict[str, Any] = {
             "version": __version__,
+            "platform": sys.platform,
             "ble": {
                 "status": ble_status,
                 "battery_pct": st.battery_pct if st else None,
@@ -275,6 +284,8 @@ class ControlPanelServer:
                 "toggle_max_seconds": self.config.toggle_max_seconds,
                 "custom_voice": self.config.custom_voice,
                 "enable_key_mapping": self.config.enable_key_mapping,
+                "auto_focus_after_switch": self.config.auto_focus_after_switch,
+                "focus_rules": self.config.focus_rules,
                 "log_raw_keys": self.config.log_raw_keys,
                 "setup_completed": self.config.setup_completed,
                 "button_mappings": self.config.button_mappings,
@@ -330,7 +341,8 @@ class ControlPanelServer:
         if refresh_hw or self._cached_environment is None:
             self._cached_environment = winusb_manager.inspect_system_environment()
         data = self._build_live_state()
-        data["presets"] = VOICE_PRESETS
+        data["platform"] = sys.platform
+        data["presets"] = get_platform_voice_presets()
         data["repo_url"] = REPO_URL
         data["mic_modes"] = MIC_MODES
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
@@ -487,6 +499,15 @@ class ControlPanelServer:
                     self._send_json(200, {"lines": lines, "path": str(lp)})
                     return
 
+                if path == "/api/windows":
+                    wins = (
+                        srv.input_injector.list_visible_windows()
+                        if hasattr(srv.input_injector, "list_visible_windows")
+                        else []
+                    )
+                    self._send_json(200, {"windows": wins})
+                    return
+
                 if path == "/api/diagnostics":
                     from misay.diagnostics import collect_diagnostics, format_ai_diagnostic_markdown
 
@@ -569,7 +590,7 @@ class ControlPanelServer:
                         srv.config.custom_voice = {
                             "label": str(cv.get("label", "自定义快捷键")),
                             "short_label": str(cv.get("short_label", "自定义快捷键")),
-                            "mode": cv.get("mode", "hold") if cv.get("mode") in ("hold", "tap", "audio_only") else "hold",
+                            "mode": cv.get("mode", "hold") if cv.get("mode") in ("hold", "tap", "double_tap", "audio_only") else "hold",
                             "keys": [str(k) for k in cv.get("keys", [])],
                             "tap_stop": bool(cv.get("tap_stop", False)),
                             "tail_ms": max(0, min(2000, int(cv.get("tail_ms", 250)))),
@@ -607,6 +628,16 @@ class ControlPanelServer:
                         srv.config.enable_key_mapping = bool(body["enable_key_mapping"])
                         if not srv.config.enable_key_mapping:
                             srv.input_injector.release_all_held()
+                    if "auto_focus_after_switch" in body:
+                        val = bool(body["auto_focus_after_switch"])
+                        srv.config.auto_focus_after_switch = val
+                        if hasattr(srv.input_injector, "auto_focus_after_switch"):
+                            srv.input_injector.auto_focus_after_switch = val
+                    if "focus_rules" in body:
+                        rules = sanitize_focus_rules(body["focus_rules"])
+                        srv.config.focus_rules = rules
+                        if hasattr(srv.input_injector, "focus_rules"):
+                            srv.input_injector.focus_rules = list(rules)
                     if "log_raw_keys" in body:
                         srv.config.log_raw_keys = bool(body["log_raw_keys"])
                     if "setup_completed" in body:
@@ -663,7 +694,8 @@ class ControlPanelServer:
                         if vb_st.get("installed"):
                             srv._ensure_audio_bridge_live(refresh_devices=True)
                     if srv.audio_bridge is None or not srv.audio_bridge.is_open:
-                        self._send_json(400, {"ok": False, "error": "虚拟麦克风尚未就绪，请先在安装向导中安装 VB-CABLE"})
+                        driver_label = "BlackHole 2ch" if sys.platform == "darwin" else "VB-CABLE"
+                        self._send_json(400, {"ok": False, "error": f"虚拟麦克风尚未就绪，请先在安装向导中安装 {driver_label}"})
                         return
                     srv.audio_bridge.play_test_tone(duration_s=1.0, freq_hz=440.0)
                     self._send_json(200, {"ok": True})
@@ -685,7 +717,24 @@ class ControlPanelServer:
                         except Exception as exc:
                             self._send_json(500, {"ok": False, "error": str(exc)})
                             return
+                    elif sys.platform == "darwin":
+                        from misay.mac_platform import open_macos_privacy_settings
+
+                        open_macos_privacy_settings("Privacy_Microphone")
                     self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/actions/open-accessibility":
+                    trusted = True
+                    if sys.platform == "darwin":
+                        from misay.mac_platform import (
+                            is_accessibility_trusted,
+                            open_macos_privacy_settings,
+                        )
+
+                        trusted = is_accessibility_trusted(prompt=True)
+                        open_macos_privacy_settings("Privacy_Accessibility")
+                    self._send_json(200, {"ok": True, "accessibility_trusted": trusted})
                     return
 
                 if path == "/api/actions/set-default-mic":
@@ -722,8 +771,13 @@ class ControlPanelServer:
                     return
 
                 if path == "/api/actions/open-data-dir":
+                    ddir = str(get_data_dir())
                     if sys.platform == "win32":
-                        os.startfile(str(get_data_dir()))  # type: ignore[attr-defined]
+                        os.startfile(ddir)  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        from misay.proc_utils import run_hidden
+
+                        run_hidden(["/usr/bin/open", ddir], capture_output=True, timeout=10)
                     self._send_json(200, {"ok": True})
                     return
 
@@ -731,6 +785,10 @@ class ControlPanelServer:
                     pdir = get_user_plugins_dir()
                     if sys.platform == "win32":
                         os.startfile(str(pdir))  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        from misay.proc_utils import run_hidden
+
+                        run_hidden(["/usr/bin/open", str(pdir)], capture_output=True, timeout=10)
                     self._send_json(200, {"ok": True, "path": str(pdir)})
                     return
 
@@ -876,8 +934,16 @@ class ControlPanelServer:
                     except Exception:
                         self._send_json(400, {"ok": False, "error": "安装包 Base64 解码失败"})
                         return
-                    if len(raw_bytes) > vbcable_manager.MAX_VBCABLE_ZIP_BYTES:
-                        self._send_json(400, {"ok": False, "error": "ZIP 安装包超过 10 MB 上限"})
+                    max_import_bytes = (
+                        vbcable_manager.MAX_BLACKHOLE_PKG_BYTES
+                        if sys.platform == "darwin"
+                        else vbcable_manager.MAX_VBCABLE_ZIP_BYTES
+                    )
+                    if len(raw_bytes) > max_import_bytes:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": f"安装包超过 {max_import_bytes // (1024 * 1024)} MB 上限"},
+                        )
                         return
                     if not srv._setup_busy.acquire(blocking=False):
                         self._send_json(409, {"ok": False, "error": "另一项驱动操作正在进行中"})

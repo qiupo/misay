@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -89,7 +90,66 @@ VOICE_PRESETS: Dict[str, Dict[str, Any]] = {
         "tap_stop": False,
         "tail_ms": 250,
     },
+    "wetype_mac": {
+        "label": "微信输入法 (Fn 按住说话)",
+        "short_label": "微信输入法 (Fn)",
+        "mode": "hold",
+        "keys": ["fn"],
+        "tap_stop": False,
+        "tail_ms": 250,
+    },
+    "wetype_mac_toggle": {
+        "label": "微信输入法 (Fn+Space 点按开关)",
+        "short_label": "微信输入法 (Fn+Space)",
+        "mode": "tap",
+        "keys": ["fn", "space"],
+        "tap_stop": True,
+        "tail_ms": 250,
+    },
+    "mac_dictation": {
+        "label": "macOS 系统听写 (双击 Fn)",
+        "short_label": "macOS 听写 (双击 Fn)",
+        "mode": "double_tap",
+        "keys": ["fn"],
+        "tap_stop": True,
+        "tail_ms": 350,
+    },
 }
+
+
+def get_platform_voice_presets(plat: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Return ordered voice presets tailored to the target OS platform."""
+    target = plat if plat is not None else sys.platform
+    if target == "darwin":
+        return {
+            "wetype_mac": dict(VOICE_PRESETS["wetype_mac"]),
+            "wetype_mac_toggle": dict(VOICE_PRESETS["wetype_mac_toggle"]),
+            "mac_dictation": dict(VOICE_PRESETS["mac_dictation"]),
+            "doubao": {
+                **VOICE_PRESETS["doubao"],
+                "label": "豆包输入法 (Right Option 按住)",
+                "short_label": "豆包输入法 (Right Option)",
+            },
+            "typeless": {
+                **VOICE_PRESETS["typeless"],
+                "label": "Typeless (Right Option 按住)",
+                "short_label": "Typeless (Right Option)",
+            },
+            "audio_only": dict(VOICE_PRESETS["audio_only"]),
+        }
+    return {
+        k: dict(VOICE_PRESETS[k])
+        for k in ("win_h", "wetype", "doubao", "typeless", "audio_only")
+    }
+
+
+def normalize_platform_voice_preset(cfg: MisayConfig, plat: Optional[str] = None) -> bool:
+    """Migrate Windows-only default voice presets to macOS default when running on macOS."""
+    target = plat if plat is not None else sys.platform
+    if target == "darwin" and cfg.voice_preset in ("win_h", "wetype"):
+        cfg.voice_preset = "wetype_mac"
+        return True
+    return False
 
 DEFAULT_BUTTON_MAPPINGS: Dict[str, List[str]] = {
     # Keyboard HID Usage Page 0x07 (Report ID 1)
@@ -127,6 +187,8 @@ class MisayConfig:
     toggle_max_seconds: float = 300.0
     custom_voice: Optional[Dict[str, Any]] = None
     enable_key_mapping: bool = True
+    auto_focus_after_switch: bool = True
+    focus_rules: List[Dict[str, Any]] = field(default_factory=list)
     max_voice_seconds: float = 60.0
     log_raw_keys: bool = True
     setup_completed: bool = False
@@ -173,6 +235,62 @@ def _clamp_optional_int(val: Any, default: Optional[int], lo: int, hi: int) -> O
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, num))
+
+
+_VALID_FOCUS_MODES = ("auto_input", "window_only", "off")
+_VALID_FOCUS_MATCH_TYPES = ("auto", "process", "title")
+
+
+def _sanitize_rel_point(raw: Any) -> Optional[List[float]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
+    if isinstance(raw[0], bool) or isinstance(raw[1], bool):
+        return None
+    try:
+        rx = float(raw[0])
+        ry = float(raw[1])
+    except (TypeError, ValueError):
+        return None
+    if not (0.02 <= rx <= 0.98 and 0.02 <= ry <= 0.98):
+        return None
+    return [round(rx, 4), round(ry, 4)]
+
+
+def sanitize_focus_rules(raw: Any) -> List[Dict[str, Any]]:
+    """Validate and normalize per-window focus rules (max 100 entries)."""
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if len(out) >= 100:
+            break
+        if not isinstance(item, dict):
+            continue
+        match = str(item.get("match") or "").strip()[:120]
+        if not match:
+            continue
+        mtype = str(item.get("match_type") or "auto").strip().lower()
+        if mtype not in _VALID_FOCUS_MATCH_TYPES:
+            mtype = "auto"
+        mode = str(item.get("mode") or "").strip().lower()
+        if mode not in _VALID_FOCUS_MODES:
+            continue
+        entry: Dict[str, Any] = {
+            "match": match,
+            "match_type": mtype,
+            "mode": mode,
+        }
+        label = str(item.get("label") or "").strip()[:60]
+        if label:
+            entry["label"] = label
+        fp = _sanitize_rel_point(item.get("focus_point"))
+        if fp is not None:
+            entry["focus_point"] = fp
+        bp = _sanitize_rel_point(item.get("blur_point"))
+        if bp is not None:
+            entry["blur_point"] = bp
+        out.append(entry)
+    return out
 
 
 def load_config(path: Optional[Path] = None) -> MisayConfig:
@@ -225,9 +343,12 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
         mm = raw["mic_mode"]
         cfg.mic_mode = mm if isinstance(mm, str) and mm in MIC_MODES else "hold"
 
-    for bool_field in ("enable_key_mapping", "log_raw_keys", "setup_completed"):
+    for bool_field in ("enable_key_mapping", "auto_focus_after_switch", "log_raw_keys", "setup_completed"):
         if bool_field in raw:
             setattr(cfg, bool_field, bool(raw[bool_field]))
+
+    if "focus_rules" in raw:
+        cfg.focus_rules = sanitize_focus_rules(raw["focus_rules"])
 
     # Ensure firmware_path stays valid if an old path was moved during packaging/upgrade.
     if not cfg.firmware_path or not Path(cfg.firmware_path).exists():

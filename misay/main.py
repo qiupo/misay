@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 import numpy as np
 
 from misay import __version__, ensure_libusb_dll
-from misay.config import load_config
+from misay.config import load_config, normalize_platform_voice_preset, save_config
 from misay.paths import (
     get_config_path,
     get_data_dir,
@@ -31,6 +31,7 @@ from misay.proc_utils import check_output_hidden, run_hidden
 MUTEX_NAME = r"Global\MisayRemoteBridgeMutex"
 TASK_NAME = "MisayRemoteBridge"
 ERROR_ALREADY_EXISTS = 183
+_POSIX_LOCK = None
 
 
 def setup_logging(console: bool = False) -> logging.Logger:
@@ -55,7 +56,14 @@ def setup_logging(console: bool = False) -> logging.Logger:
 
 
 def acquire_single_instance_mutex() -> Optional[int]:
+    global _POSIX_LOCK
     if sys.platform != "win32":
+        from misay.mac_platform import acquire_posix_lock
+
+        lock = acquire_posix_lock(get_data_dir() / "misay.lock")
+        if lock is None:
+            return None
+        _POSIX_LOCK = lock
         return 1
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype = ctypes.c_void_p
@@ -71,6 +79,12 @@ def acquire_single_instance_mutex() -> Optional[int]:
 
 
 def release_mutex(handle: Optional[int]) -> None:
+    global _POSIX_LOCK
+    if sys.platform != "win32":
+        if _POSIX_LOCK is not None:
+            _POSIX_LOCK.release()
+            _POSIX_LOCK = None
+        return
     if sys.platform == "win32" and handle:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
@@ -78,6 +92,10 @@ def release_mutex(handle: Optional[int]) -> None:
 
 
 def autostart_status() -> bool:
+    if sys.platform == "darwin":
+        from misay.mac_platform import macos_autostart_status
+
+        return macos_autostart_status()
     if sys.platform != "win32":
         return False
     res = run_hidden(
@@ -118,7 +136,21 @@ def _autostart_command_and_args() -> tuple[str, str, str]:
     return str(pythonw), "-m misay --minimized", str(repo_root)
 
 
+def _macos_autostart_argv() -> tuple[list[str], str]:
+    if is_frozen():
+        exe = Path(sys.executable).resolve()
+        return [str(exe), "--minimized"], str(exe.parent)
+    repo_root = Path(__file__).resolve().parent.parent
+    return [str(Path(sys.executable).resolve()), "-m", "misay", "--minimized"], str(repo_root)
+
+
 def install_autostart() -> None:
+    if sys.platform == "darwin":
+        from misay.mac_platform import macos_install_autostart
+
+        argv, work_dir = _macos_autostart_argv()
+        macos_install_autostart(argv, work_dir)
+        return
     cmd_path, cmd_args, work_dir = _autostart_command_and_args()
     user_id = _current_win_user()
     xml = f"""<?xml version="1.0" encoding="UTF-16"?>
@@ -185,6 +217,11 @@ def install_autostart() -> None:
 
 
 def remove_autostart() -> None:
+    if sys.platform == "darwin":
+        from misay.mac_platform import macos_remove_autostart
+
+        macos_remove_autostart()
+        return
     res = run_hidden(
         ["schtasks.exe", "/delete", "/tn", TASK_NAME, "/f"],
         capture_output=True,
@@ -202,16 +239,18 @@ def run_loopback_test(cfg, logger: logging.Logger) -> int:
 
     apis = sd.query_hostapis()
     devices = sd.query_devices()
-    pref = ("Windows WASAPI", "Windows DirectSound", "MME")
+    pref = ("Core Audio", "Windows WASAPI", "Windows DirectSound", "MME")
+    needle = "blackhole" if sys.platform == "darwin" else "cable output"
     in_candidates = []
     for idx, dev in enumerate(devices):
-        if dev["max_input_channels"] > 0 and "cable output" in dev["name"].lower():
+        if dev["max_input_channels"] > 0 and needle in dev["name"].lower():
             api = apis[dev["hostapi"]]["name"]
             rank = pref.index(api) if api in pref else len(pref)
             in_candidates.append((rank, idx, dev, api))
     if not in_candidates:
-        logger.error("No CABLE Output input device found!")
-        print("LOOPBACK_FAIL: CABLE Output not found")
+        label = "BlackHole 2ch" if sys.platform == "darwin" else "CABLE Output"
+        logger.error("No %s input device found!", label)
+        print(f"LOOPBACK_FAIL: {label} not found")
         return 2
     in_candidates.sort(key=lambda x: (x[0], x[1]))
 
@@ -332,6 +371,11 @@ def main(argv=None) -> int:
     if migrated:
         logger.info("Migrated legacy data files to %s: %s", get_data_dir(), migrated)
     cfg = load_config(get_config_path())
+    if normalize_platform_voice_preset(cfg):
+        try:
+            save_config(cfg, get_config_path())
+        except Exception:
+            pass
     from misay.paths import get_user_plugins_dir
     get_user_plugins_dir()
 
@@ -374,7 +418,11 @@ def main(argv=None) -> int:
     from misay.ble_remote import BleRemoteBridge
     from misay.input_injector import InputInjector
 
-    injector = InputInjector(logger=logger)
+    injector = InputInjector(
+        logger=logger,
+        auto_focus_after_switch=cfg.auto_focus_after_switch,
+        focus_rules=cfg.focus_rules,
+    )
     audio_bridge: Optional[VirtualMicBridge] = None
     audio_holder: dict[str, Optional[VirtualMicBridge]] = {"bridge": None}
     web_server = None

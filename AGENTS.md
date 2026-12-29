@@ -15,6 +15,7 @@ Misay bridges an idle **Xiaomi TV 4S Bluetooth voice remote (`2717:32B8`, Realte
 
 ## Proven Dead Ends (Do NOT Retry)
 - **Windows native BLE stack (`hidbthle.inf` / `bthleenum.inf` / WinRT)**: `BthLEEnum` kernel bus driver hard-blocks UUID `0x1812` (`ERROR_ACCESS_DENIED` even after rebinding to `AttGenericService`). Voice MUST go over direct USB-HCI (`WinUSB` + Google Bumble).
+- **macOS built-in Bluetooth (`bluetoothd` / `com.apple.BTLEServer`)**: Strips GATT service `0x1812` from `CoreBluetooth` apps and only subscribes to `Report Type = 1` Input Reports (`rid=1/241`), ignoring `Report Type = 3` Feature notifications (`rid=5/6/7/8` voice control & mSBC audio). Voice on macOS MUST use an external USB Bluetooth dongle over `libusb` + Google Bumble (plug-and-play without kext/driver replacement; USB-C-only Macs such as Mac mini M4 / MacBook use a USB-C to USB-A adapter/dock).
 - **PyAV raw `codec.decode(av.Packet(frame[2:59]))`**: Raises `BugError` in PyAV 19.1. MUST use streaming `codec.parse(frame[2:59])` + `codec.decode(pkt)` and call `codec.parse()` flush at end of utterance (see `misay/audio_bridge.py`).
 - **Win32 `SendInput` with `KEYEVENTF_SCANCODE`**: Strips left/right VK identity in IME `WH_KEYBOARD_LL` hooks (WeType `Ctrl+Win`, Doubao/Typeless `Right Alt`). Always populate BOTH `wVk` and `wScan` WITHOUT `KEYEVENTF_SCANCODE` (see `misay/input_injector.py`).
 - **Synchronous `pystray.Icon.update_menu()` or subprocess calls in tray callbacks**: Causes Win32 tray menu deadlocks and flashing CMD boxes. Always cache `autostart_enabled` and defer menu refreshes off the click thread.
@@ -44,8 +45,11 @@ See `docs/AI_ADAPTATION_GUIDE.md` for full examples, templates (`_template.py`),
 - `misay/audio_bridge.py`: PyAV mSBC streaming decoder + resampler + live VU meter + `VirtualMicBridge`.
 - `misay/winusb_manager.py` / `misay/vbcable_manager.py` / `misay/audio_policy.py`: Driver & audio policy layer.
 - `misay/web_server.py` + `misay/web_ui/`: Localhost authenticated HTTP/SSE control panel.
-- `misay/ui_window.py` + `misay/icon_assets.py`: Native Edge WebView2 (`pywebview`) `--ui` subprocess window with Misay taskbar/titlebar icon (and Edge `--app` fallback), plus shared Pillow `.ico` renderer.
-- `packaging/`: `generate_icon.py`, `misay.spec`, `misay_installer.iss`, `build_windows.py` (clean builds verified against proprietary blobs).
+- `misay/window_focus.py`: Post-window-switch activation, per-window focus rules, and `focus:toggle`/`input`/`blur` actions (Windows UIA COM + macOS `AXUIElement`).
+- `misay/mac_platform.py`: macOS POSIX single-instance `flock`, Accessibility TCC checks, `proc_pidpath` PID verification, and `LaunchAgent` autostart.
+- `misay/mac_ble_corebluetooth.py`: Experimental macOS `CoreBluetooth` (`bleak`) backend with `0x1812` `BTLEServer` block detection.
+- `misay/ui_window.py` + `misay/icon_assets.py`: Native Edge WebView2 (`pywebview`) / macOS `WKWebView` `--ui` subprocess window with Misay taskbar/titlebar icon (and Chrome/Edge `--app` fallback), plus shared Pillow `.ico`/`.png`/`.icns` renderer.
+- `packaging/`: `generate_icon.py`, `misay.spec`, `misay_installer.iss`, `build_windows.py`, `misay_macos.spec`, `build_macos.py` (clean builds verified against proprietary blobs).
 - `.github/workflows/release.yml`: Automated `windows-latest` CI build & GitHub Release publisher (`v*` tags).
 
 ## Test & Build Commands
@@ -53,4 +57,10 @@ See `docs/AI_ADAPTATION_GUIDE.md` for full examples, templates (`_template.py`),
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -m misay --diagnose
 .\.venv\Scripts\python.exe packaging\build_windows.py
+```
+```bash
+# macOS
+./.venv/bin/python -m unittest discover -s tests -v
+./.venv/bin/python -m misay --diagnose
+./.venv/bin/python packaging/build_macos.py
 ```

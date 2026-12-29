@@ -141,10 +141,201 @@ def _create_enumerator(ole32: ctypes.WinDLL) -> c_void_p:
     return enum_ptr
 
 
+# ---------------------------------------------------------------------------
+# macOS CoreAudio endpoint query and default-device switcher via ctypes
+# ---------------------------------------------------------------------------
+
+_CA_SYSTEM_OBJECT = 1
+_CA_SCOPE_GLOBAL = 0x676C6F62  # 'glob'
+_CA_SCOPE_OUTPUT = 0x6F757470  # 'outp'
+_CA_SCOPE_INPUT = 0x696E7074   # 'inpt'
+_CA_ELEMENT_MAIN = 0
+
+_CA_PROP_DEVICES = 0x64657623          # 'dev#'
+_CA_PROP_DEFAULT_INPUT = 0x64496E20    # 'dIn '
+_CA_PROP_DEFAULT_OUTPUT = 0x644F7574   # 'dOut'
+_CA_PROP_DEFAULT_SYS_OUT = 0x734F7574  # 'sOut'
+_CA_PROP_OBJECT_NAME = 0x6C6E616D      # 'lnam'
+_CA_PROP_DEVICE_UID = 0x75696420       # 'uid '
+_CA_PROP_STREAMS = 0x73746D23          # 'stm#'
+
+_CF_STRING_ENCODING_UTF8 = 0x08000100
+
+
+class _AudioObjectPropertyAddress(Structure):
+    _fields_ = [
+        ("mSelector", c_uint32),
+        ("mScope", c_uint32),
+        ("mElement", c_uint32),
+    ]
+
+
+_CA_LIBS: Optional[Tuple[ctypes.CDLL, ctypes.CDLL]] = None
+
+
+def _get_coreaudio_libs() -> Tuple[ctypes.CDLL, ctypes.CDLL]:
+    global _CA_LIBS
+    if _CA_LIBS is not None:
+        return _CA_LIBS
+    ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+    ca.AudioObjectGetPropertyDataSize.restype = c_int32
+    ca.AudioObjectGetPropertyDataSize.argtypes = [
+        c_uint32,
+        POINTER(_AudioObjectPropertyAddress),
+        c_uint32,
+        c_void_p,
+        POINTER(c_uint32),
+    ]
+    ca.AudioObjectGetPropertyData.restype = c_int32
+    ca.AudioObjectGetPropertyData.argtypes = [
+        c_uint32,
+        POINTER(_AudioObjectPropertyAddress),
+        c_uint32,
+        c_void_p,
+        POINTER(c_uint32),
+        c_void_p,
+    ]
+    ca.AudioObjectSetPropertyData.restype = c_int32
+    ca.AudioObjectSetPropertyData.argtypes = [
+        c_uint32,
+        POINTER(_AudioObjectPropertyAddress),
+        c_uint32,
+        c_void_p,
+        c_uint32,
+        c_void_p,
+    ]
+
+    cf.CFStringGetLength.restype = ctypes.c_long
+    cf.CFStringGetLength.argtypes = [c_void_p]
+    cf.CFStringGetMaximumSizeForEncoding.restype = ctypes.c_long
+    cf.CFStringGetMaximumSizeForEncoding.argtypes = [ctypes.c_long, c_uint32]
+    cf.CFStringGetCString.restype = ctypes.c_bool
+    cf.CFStringGetCString.argtypes = [c_void_p, ctypes.c_char_p, ctypes.c_long, c_uint32]
+    cf.CFRelease.restype = None
+    cf.CFRelease.argtypes = [c_void_p]
+
+    _CA_LIBS = (ca, cf)
+    return _CA_LIBS
+
+
+def _cfstring_to_str(cf_ptr: c_void_p, cf_lib: ctypes.CDLL, release: bool = True) -> str:
+    if not cf_ptr or not cf_ptr.value:
+        return ""
+    try:
+        length = cf_lib.CFStringGetLength(cf_ptr)
+        max_bytes = max(64, int(cf_lib.CFStringGetMaximumSizeForEncoding(length, _CF_STRING_ENCODING_UTF8)) + 1)
+        buf = ctypes.create_string_buffer(max_bytes)
+        if cf_lib.CFStringGetCString(cf_ptr, buf, max_bytes, _CF_STRING_ENCODING_UTF8):
+            return buf.value.decode("utf-8", errors="replace")
+        return ""
+    finally:
+        if release:
+            try:
+                cf_lib.CFRelease(cf_ptr)
+            except Exception:
+                pass
+
+
+def _ca_get_cfstring_prop(device_id: int, selector: int) -> str:
+    ca, cf = _get_coreaudio_libs()
+    addr = _AudioObjectPropertyAddress(selector, _CA_SCOPE_GLOBAL, _CA_ELEMENT_MAIN)
+    cf_val = c_void_p()
+    size = c_uint32(ctypes.sizeof(c_void_p))
+    status = ca.AudioObjectGetPropertyData(device_id, byref(addr), 0, None, byref(size), byref(cf_val))
+    if status != 0 or not cf_val.value:
+        return ""
+    return _cfstring_to_str(cf_val, cf, release=True)
+
+
+def _ca_has_streams(device_id: int, data_flow: int) -> bool:
+    ca, _ = _get_coreaudio_libs()
+    scope = _CA_SCOPE_OUTPUT if data_flow == E_RENDER else _CA_SCOPE_INPUT
+    addr = _AudioObjectPropertyAddress(_CA_PROP_STREAMS, scope, _CA_ELEMENT_MAIN)
+    size = c_uint32(0)
+    status = ca.AudioObjectGetPropertyDataSize(device_id, byref(addr), 0, None, byref(size))
+    return status == 0 and size.value > 0
+
+
+def _ca_list_device_ids() -> List[int]:
+    ca, _ = _get_coreaudio_libs()
+    addr = _AudioObjectPropertyAddress(_CA_PROP_DEVICES, _CA_SCOPE_GLOBAL, _CA_ELEMENT_MAIN)
+    size = c_uint32(0)
+    status = ca.AudioObjectGetPropertyDataSize(_CA_SYSTEM_OBJECT, byref(addr), 0, None, byref(size))
+    if status != 0 or size.value < ctypes.sizeof(c_uint32):
+        return []
+    count = size.value // ctypes.sizeof(c_uint32)
+    arr_t = c_uint32 * count
+    devs = arr_t()
+    status = ca.AudioObjectGetPropertyData(_CA_SYSTEM_OBJECT, byref(addr), 0, None, byref(size), byref(devs))
+    if status != 0:
+        return []
+    actual_count = size.value // ctypes.sizeof(c_uint32)
+    return [int(devs[i]) for i in range(actual_count) if devs[i] != 0]
+
+
+def _ca_get_default_device_id(selector: int) -> int:
+    ca, _ = _get_coreaudio_libs()
+    addr = _AudioObjectPropertyAddress(selector, _CA_SCOPE_GLOBAL, _CA_ELEMENT_MAIN)
+    dev_id = c_uint32(0)
+    size = c_uint32(ctypes.sizeof(c_uint32))
+    status = ca.AudioObjectGetPropertyData(_CA_SYSTEM_OBJECT, byref(addr), 0, None, byref(size), byref(dev_id))
+    return int(dev_id.value) if status == 0 else 0
+
+
+def _ca_set_default_device_id(selector: int, device_id: int) -> int:
+    ca, _ = _get_coreaudio_libs()
+    addr = _AudioObjectPropertyAddress(selector, _CA_SCOPE_GLOBAL, _CA_ELEMENT_MAIN)
+    dev_id = c_uint32(int(device_id))
+    return int(
+        ca.AudioObjectSetPropertyData(
+            _CA_SYSTEM_OBJECT, byref(addr), 0, None, ctypes.sizeof(c_uint32), byref(dev_id)
+        )
+    )
+
+
+def _ca_endpoint_pair(device_id: int) -> Optional[Tuple[str, str]]:
+    if not device_id:
+        return None
+    name = _ca_get_cfstring_prop(device_id, _CA_PROP_OBJECT_NAME)
+    uid = _ca_get_cfstring_prop(device_id, _CA_PROP_DEVICE_UID) or str(device_id)
+    if not name:
+        name = uid
+    return (uid, name)
+
+
+def _ca_resolve_device_id(endpoint_id: str, data_flow: int) -> Optional[int]:
+    target = (endpoint_id or "").strip()
+    if not target:
+        return None
+    target_low = target.lower()
+    for dev_id in _ca_list_device_ids():
+        if not _ca_has_streams(dev_id, data_flow):
+            continue
+        uid = _ca_get_cfstring_prop(dev_id, _CA_PROP_DEVICE_UID)
+        if uid and uid.lower() == target_low:
+            return dev_id
+    if target.isdigit():
+        cand = int(target)
+        if cand in _ca_list_device_ids() and _ca_has_streams(cand, data_flow):
+            return cand
+    return None
+
+
 def list_active_endpoints(data_flow: int) -> List[Tuple[str, str]]:
     """Return list of (endpoint_id, friendly_name) for active audio endpoints."""
+    if sys.platform == "darwin":
+        out: List[Tuple[str, str]] = []
+        for dev_id in _ca_list_device_ids():
+            if not _ca_has_streams(dev_id, data_flow):
+                continue
+            pair = _ca_endpoint_pair(dev_id)
+            if pair is not None:
+                out.append(pair)
+        return out
     if sys.platform != "win32":
-        raise RuntimeError("audio_policy is only supported on Windows")
+        raise RuntimeError("audio_policy is only supported on Windows and macOS")
 
     ole32, should_uninit = _ensure_com()
     enum_ptr = c_void_p()
@@ -184,8 +375,11 @@ def list_active_endpoints(data_flow: int) -> List[Tuple[str, str]]:
 
 def get_default_endpoint(data_flow: int, role: int = E_CONSOLE) -> Optional[Tuple[str, str]]:
     """Return (endpoint_id, friendly_name) for the default endpoint, or None."""
+    if sys.platform == "darwin":
+        sel = _CA_PROP_DEFAULT_OUTPUT if data_flow == E_RENDER else _CA_PROP_DEFAULT_INPUT
+        return _ca_endpoint_pair(_ca_get_default_device_id(sel))
     if sys.platform != "win32":
-        raise RuntimeError("audio_policy is only supported on Windows")
+        raise RuntimeError("audio_policy is only supported on Windows and macOS")
 
     ole32, should_uninit = _ensure_com()
     enum_ptr = c_void_p()
@@ -215,9 +409,26 @@ def get_default_endpoints() -> Dict[str, Optional[Dict[str, str]]]:
 
 
 def set_default_endpoint(endpoint_id: str, data_flow: int) -> Tuple[bool, str]:
-    """Set the default Windows audio endpoint across all three roles and verify."""
+    """Set the default audio endpoint (all roles on Windows; CoreAudio on macOS) and verify."""
+    if sys.platform == "darwin":
+        dev_id = _ca_resolve_device_id(endpoint_id, data_flow)
+        if dev_id is None:
+            return False, f"CoreAudio 未找到目标设备: {endpoint_id}"
+        selectors = (
+            (_CA_PROP_DEFAULT_OUTPUT, _CA_PROP_DEFAULT_SYS_OUT)
+            if data_flow == E_RENDER
+            else (_CA_PROP_DEFAULT_INPUT,)
+        )
+        for sel in selectors:
+            st = _ca_set_default_device_id(sel, dev_id)
+            if st != 0:
+                return False, f"CoreAudio AudioObjectSetPropertyData(0x{sel:08X}) 失败: OSStatus={st}"
+        after = get_default_endpoint(data_flow, E_CONSOLE)
+        if after and after[0].lower() == (_ca_get_cfstring_prop(dev_id, _CA_PROP_DEVICE_UID) or str(dev_id)).lower():
+            return True, f"Default set to {after[1]} ({after[0]})"
+        return False, f"Verification mismatch: expected {endpoint_id}, got {after}"
     if sys.platform != "win32":
-        raise RuntimeError("audio_policy is only supported on Windows")
+        raise RuntimeError("audio_policy is only supported on Windows and macOS")
 
     ole32, should_uninit = _ensure_com()
     policy_ptr = c_void_p()
@@ -255,6 +466,13 @@ def find_endpoint_by_substring(data_flow: int, substring: str) -> Optional[Tuple
 
 def set_cable_output_default_mic() -> Tuple[bool, str]:
     """Convenience helper used by the tray menu and installer."""
+    if sys.platform == "darwin":
+        ep = find_endpoint_by_substring(E_CAPTURE, "BlackHole 2ch")
+        if ep is None:
+            ep = find_endpoint_by_substring(E_CAPTURE, "BlackHole")
+        if ep is None:
+            return False, "未找到 BlackHole 2ch 虚拟麦克风设备"
+        return set_default_endpoint(ep[0], E_CAPTURE)
     ep = find_endpoint_by_substring(E_CAPTURE, "CABLE Output")
     if ep is None:
         return False, "未找到 CABLE Output (VB-Audio Virtual Cable) 录音设备"

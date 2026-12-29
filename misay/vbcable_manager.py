@@ -22,6 +22,11 @@ from misay.proc_utils import run_hidden
 
 VBCABLE_FALLBACK_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip"
 MAX_VBCABLE_ZIP_BYTES = 10 * 1024 * 1024
+BLACKHOLE_DEFAULT_URL = "https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg"
+BLACKHOLE_DEFAULT_SHA256 = "57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf"
+BLACKHOLE_DEFAULT_VERSION = "0.7.1"
+MAX_BLACKHOLE_PKG_BYTES = 18 * 1024 * 1024
+MIN_BLACKHOLE_PKG_BYTES = 10 * 1024
 
 # Official VB-CABLE Pack 45 Microsoft WHQL-signed Windows 10/11 driver SHA-256 digests.
 VBCABLE_WIN10_WHQL_SHA256: Dict[str, str] = {
@@ -367,12 +372,230 @@ def _find_vbcable_render_endpoint() -> Optional[Tuple[str, str]]:
     return None
 
 
+def _find_blackhole_endpoints() -> Tuple[Optional[Tuple[str, str]], Optional[Tuple[str, str]]]:
+    bh_in = audio_policy.find_endpoint_by_substring(audio_policy.E_RENDER, "BlackHole 2ch")
+    if bh_in is None:
+        bh_in = audio_policy.find_endpoint_by_substring(audio_policy.E_RENDER, "BlackHole")
+    bh_out = audio_policy.find_endpoint_by_substring(audio_policy.E_CAPTURE, "BlackHole 2ch")
+    if bh_out is None:
+        bh_out = audio_policy.find_endpoint_by_substring(audio_policy.E_CAPTURE, "BlackHole")
+    return bh_in, bh_out
+
+
+def validate_blackhole_pkg(
+    pkg_path: Path,
+    expected_sha256: str = "",
+    *,
+    check_signature: bool = True,
+) -> Tuple[bool, str]:
+    """Validate a BlackHole 2ch macOS installer .pkg (size, xar! magic, SHA-256, signature)."""
+    p = Path(pkg_path)
+    if not p.is_file():
+        return False, "安装包不存在"
+    try:
+        size = p.stat().st_size
+    except OSError as exc:
+        return False, f"读取安装包失败: {exc}"
+    if size < MIN_BLACKHOLE_PKG_BYTES or size > MAX_BLACKHOLE_PKG_BYTES:
+        return False, f"安装包大小异常（{size} B）"
+    try:
+        with p.open("rb") as f:
+            magic = f.read(4)
+            if magic != b"xar!":
+                return False, "不是有效的 macOS .pkg (xar) 安装包"
+            if expected_sha256:
+                h = hashlib.sha256()
+                h.update(magic)
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                digest = h.hexdigest().lower()
+                if digest != expected_sha256.strip().lower():
+                    return False, "SHA-256 校验失败"
+    except OSError as exc:
+        return False, f"读取安装包失败: {exc}"
+    if check_signature and sys.platform == "darwin":
+        try:
+            res = run_hidden(
+                ["/usr/sbin/pkgutil", "--check-signature", str(p)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if res.returncode != 0:
+                return False, "安装包 Apple 签名校验未通过"
+        except Exception as exc:
+            return False, f"签名校验失败: {exc}"
+    return True, "ok"
+
+
+def resolve_blackhole_cask_meta() -> Tuple[str, str, str]:
+    """Resolve BlackHole 2ch (url, sha256, version) from Homebrew cask, or fall back to pinned defaults."""
+    for brew_bin in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
+        if not os.path.isfile(brew_bin):
+            continue
+        try:
+            res = run_hidden(
+                [brew_bin, "info", "--json=v2", "--cask", "blackhole-2ch"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout)
+                casks = data.get("casks") if isinstance(data, dict) else None
+                if isinstance(casks, list) and casks:
+                    c = casks[0]
+                    url = str(c.get("url") or "").strip()
+                    sha = str(c.get("sha256") or "").strip()
+                    ver = str(c.get("version") or "").strip() or BLACKHOLE_DEFAULT_VERSION
+                    if url.startswith("https://") and len(sha) == 64:
+                        return url, sha, ver
+        except Exception:
+            continue
+    return BLACKHOLE_DEFAULT_URL, BLACKHOLE_DEFAULT_SHA256, BLACKHOLE_DEFAULT_VERSION
+
+
+def _get_cached_blackhole_pkg_path(setup_dir: Optional[Path] = None) -> Path:
+    base = Path(setup_dir) if setup_dir is not None else (get_data_dir() / "setup")
+    return base / f"BlackHole2ch-{BLACKHOLE_DEFAULT_VERSION}.pkg"
+
+
+def download_blackhole_pkg(
+    dest_dir: Path,
+    progress_cb: Optional[Callable[[str], None]] = None,
+    timeout: float = 25.0,
+) -> Tuple[Path, str]:
+    """Download and verify BlackHole 2ch .pkg into dest_dir (reusing valid cache)."""
+    def log(msg: str) -> None:
+        if progress_cb:
+            progress_cb(msg)
+
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    url, sha256, version = resolve_blackhole_cask_meta()
+    dest_path = dest_dir / f"BlackHole2ch-{version}.pkg"
+    if dest_path.is_file():
+        ok, _ = validate_blackhole_pkg(dest_path, expected_sha256=sha256, check_signature=True)
+        if ok:
+            log(f"使用已校验的缓存安装包: {dest_path.name}")
+            return dest_path, f"本地缓存 ({dest_path.name})"
+
+    tmp_path = dest_path.with_name(f".{dest_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        log(f"正在下载 BlackHole 2ch v{version} 官方安装包...")
+        req = urllib.request.Request(url, headers={"User-Agent": "Misay/1.0"})
+        total = 0
+        last_report = 0
+        with urllib.request.urlopen(req, timeout=timeout) as resp, tmp_path.open("wb") as f:
+            content_len = int(resp.headers.get("Content-Length") or 0)
+            while True:
+                chunk = resp.read(32768)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_BLACKHOLE_PKG_BYTES:
+                    raise ValueError("下载文件超出大小上限")
+                f.write(chunk)
+                if total - last_report >= 131072 or (content_len and total >= content_len):
+                    last_report = total
+                    kb = max(1, total // 1024)
+                    if content_len > 0:
+                        log(f"正在下载 BlackHole 2ch ({kb} KB / {max(1, content_len // 1024)} KB)...")
+                    else:
+                        log(f"正在下载 BlackHole 2ch ({kb} KB)...")
+        ok, reason = validate_blackhole_pkg(tmp_path, expected_sha256=sha256, check_signature=True)
+        if not ok:
+            raise ValueError(reason)
+        os.replace(tmp_path, dest_path)
+        log(f"下载并校验通过：BlackHole 2ch v{version}（{max(1, total // 1024)} KB）")
+        return dest_path, f"官方源 (BlackHole 2ch v{version})"
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _protect_speakers_and_set_mic_macos(
+    before: Dict,
+    log: Callable[[str], None],
+) -> Dict:
+    from misay.audio_bridge import refresh_audio_devices
+
+    log("等待 BlackHole 2ch 虚拟音频设备枚举...")
+    bh_in = bh_out = None
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        refresh_audio_devices()
+        bh_in, bh_out = _find_blackhole_endpoints()
+        if bh_in and bh_out:
+            break
+        time.sleep(1.0)
+
+    # Hard Safety Rule #2: NEVER leave default output / system output on BlackHole.
+    orig_render = before.get("render")
+    after_mid = audio_policy.get_default_endpoints()
+    cur_render = after_mid.get("render")
+    if orig_render and "blackhole" not in (orig_render.get("name") or "").lower():
+        if not cur_render or cur_render["id"].lower() != orig_render["id"].lower():
+            log(f"正在保护并恢复默认外放设备: {orig_render['name']}...")
+            audio_policy.set_default_endpoint(orig_render["id"], audio_policy.E_RENDER)
+    elif cur_render and "blackhole" in (cur_render.get("name") or "").lower():
+        for eid, ename in audio_policy.list_active_endpoints(audio_policy.E_RENDER):
+            if "blackhole" not in ename.lower():
+                log(f"检测到默认外放被切换到 BlackHole，正在恢复为: {ename}...")
+                audio_policy.set_default_endpoint(eid, audio_policy.E_RENDER)
+                break
+
+    if not (bh_in and bh_out):
+        return {
+            "ok": False,
+            "error": "BlackHole 2ch 安装完成但暂未枚举（可能需要重启 Mac 或执行 sudo killall coreaudiod）",
+            "status": get_vbcable_status(),
+        }
+
+    log("正在将 BlackHole 2ch 设为默认麦克风（系统输入）...")
+    audio_policy.set_default_endpoint(bh_out[0], audio_policy.E_CAPTURE)
+    log("BlackHole 2ch 虚拟麦克风已就绪！")
+    return {"ok": True, "already_installed": False, "status": get_vbcable_status()}
+
+
 def _is_vbcable_name(name: str) -> bool:
     low = (name or "").lower()
-    return "cable" in low or "vb-audio" in low
+    return "cable" in low or "vb-audio" in low or "blackhole" in low
 
 
 def get_vbcable_status() -> Dict:
+    if sys.platform == "darwin":
+        bh_in, bh_out = _find_blackhole_endpoints()
+        defaults = audio_policy.get_default_endpoints()
+        def_render = defaults.get("render")
+        def_capture = defaults.get("capture")
+        render_name = (def_render or {}).get("name", "")
+        capture_name = (def_capture or {}).get("name", "")
+        setup_dir = get_data_dir() / "setup"
+        cached_candidates = sorted(setup_dir.glob("BlackHole2ch*.pkg")) if setup_dir.is_dir() else []
+        cached_ok = any(
+            validate_blackhole_pkg(p, check_signature=False)[0] for p in cached_candidates
+        )
+        return {
+            "installed": bool(bh_in and bh_out),
+            "driver_name": "BlackHole 2ch",
+            "platform": "darwin",
+            "cable_input": bh_in[1] if bh_in else None,
+            "cable_output": bh_out[1] if bh_out else None,
+            "default_render": def_render,
+            "default_capture": def_capture,
+            "speaker_protected": "blackhole" not in render_name.lower(),
+            "is_default_mic": "blackhole" in capture_name.lower(),
+            "bundled_zip": False,
+            "cached_pkg": cached_ok,
+        }
     if sys.platform != "win32":
         return {
             "installed": False,
@@ -445,9 +668,95 @@ def install_vbcable_from_bundle(
     zip_override: Optional[Path] = None,
     sources: Optional[Sequence[Dict[str, str]]] = None,
 ) -> Dict:
-    """Install VB-CABLE via override/bundled/accelerated mirrors, preserving default speakers."""
+    """Install VB-CABLE (Windows) or BlackHole 2ch (macOS), preserving default speakers."""
+    if sys.platform == "darwin":
+        def log(msg: str) -> None:
+            if progress_cb:
+                progress_cb(msg)
+
+        before = audio_policy.get_default_endpoints()
+        backup_path = get_audio_backup_path()
+        if not backup_path.exists():
+            backup_path.write_text(json.dumps(before, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        st = get_vbcable_status()
+        if st["installed"]:
+            log("检测到 BlackHole 2ch 已安装，正在检查默认输入与外放保护...")
+            if not st["speaker_protected"] and before.get("render") and "blackhole" not in before["render"]["name"].lower():
+                audio_policy.set_default_endpoint(before["render"]["id"], audio_policy.E_RENDER)
+            if not st["is_default_mic"]:
+                ok, msg = audio_policy.set_cable_output_default_mic()
+                log(msg if ok else f"设置默认麦提示: {msg}")
+            return {"ok": True, "already_installed": True, "status": get_vbcable_status()}
+
+        if zip_override is not None:
+            pkg_path = Path(zip_override)
+            ok, reason = validate_blackhole_pkg(pkg_path, check_signature=True)
+            if not ok:
+                return {"ok": False, "error": f"手动导入的 BlackHole 安装包校验失败：{reason}"}
+            source_label = f"本地导入：{pkg_path.name}"
+            log(f"使用手动导入安装包: {pkg_path.name}")
+        else:
+            pkg_path, source_label = download_blackhole_pkg(get_data_dir() / "setup", progress_cb=log)
+
+        log("正在安装 BlackHole 2ch 虚拟音频驱动并重启 coreaudiod...")
+        installed_ok = False
+        try:
+            sudo_check = run_hidden(["sudo", "-n", "true"], capture_output=True, timeout=5)
+            if sudo_check.returncode == 0:
+                res = run_hidden(
+                    ["sudo", "-n", "/usr/sbin/installer", "-pkg", str(pkg_path), "-target", "/"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=90,
+                )
+                if res.returncode == 0:
+                    run_hidden(["sudo", "-n", "/usr/bin/killall", "coreaudiod"], capture_output=True, timeout=15)
+                    installed_ok = True
+        except Exception:
+            installed_ok = False
+
+        if not installed_ok:
+            script = (
+                "on run argv\n"
+                "  set pkgPath to item 1 of argv\n"
+                "  do shell script \"/usr/sbin/installer -pkg \" & quoted form of pkgPath "
+                "& \" -target / && (/usr/bin/killall coreaudiod || /bin/launchctl kickstart -kp "
+                "system/com.apple.audio.coreaudiod || true)\" with administrator privileges\n"
+                "end run"
+            )
+            try:
+                res = run_hidden(
+                    ["/usr/bin/osascript", "-e", script, str(pkg_path)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                )
+                installed_ok = res.returncode == 0
+            except Exception:
+                installed_ok = False
+
+        if not installed_ok:
+            return {
+                "ok": False,
+                "error": (
+                    "管理员授权未完成。驱动包已缓存并校验通过，可重新点击安装或在终端运行："
+                    f"sudo installer -pkg '{pkg_path}' -target / && sudo killall coreaudiod"
+                ),
+                "pkg_path": str(pkg_path),
+                "status": get_vbcable_status(),
+            }
+
+        out = _protect_speakers_and_set_mic_macos(before, log)
+        out["source"] = source_label
+        return out
+
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅支持 Windows"}
+        return {"ok": False, "error": "仅支持 Windows 和 macOS"}
 
     def log(msg: str) -> None:
         if progress_cb:
@@ -541,8 +850,51 @@ def install_vbcable_from_zip_bytes(
     raw_bytes: bytes,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict:
-    """Validate and install a manually uploaded VB-CABLE ZIP archive."""
+    """Validate and install a manually uploaded VB-CABLE ZIP (Windows) or BlackHole PKG/ZIP (macOS)."""
     safe_name = os.path.basename((filename or "").strip())
+    if sys.platform == "darwin":
+        low = safe_name.lower()
+        if not safe_name or not (low.endswith(".pkg") or low.endswith(".zip")):
+            return {"ok": False, "error": "仅支持导入 .pkg 或包含 .pkg 的 .zip BlackHole 安装包"}
+        if not raw_bytes or len(raw_bytes) > MAX_BLACKHOLE_PKG_BYTES:
+            return {"ok": False, "error": f"安装包大小异常（上限 {MAX_BLACKHOLE_PKG_BYTES // (1024 * 1024)} MB）"}
+        setup_dir = get_data_dir() / "setup"
+        setup_dir.mkdir(parents=True, exist_ok=True)
+        if low.endswith(".pkg"):
+            target = setup_dir / "BlackHole_Manual_Import.pkg"
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_bytes(raw_bytes)
+                ok, reason = validate_blackhole_pkg(tmp, check_signature=True)
+                if not ok:
+                    tmp.unlink(missing_ok=True)
+                    return {"ok": False, "error": reason}
+                os.replace(tmp, target)
+            except Exception as exc:
+                tmp.unlink(missing_ok=True)
+                return {"ok": False, "error": f"保存安装包失败: {exc}"}
+            return install_vbcable_from_bundle(progress_cb=progress_cb, zip_override=target)
+        # ZIP containing a .pkg
+        zip_target = setup_dir / "BlackHole_Manual_Import.zip"
+        tmp = zip_target.with_name(f".{zip_target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        extract_dir = setup_dir / "blackhole_import"
+        try:
+            tmp.write_bytes(raw_bytes)
+            os.replace(tmp, zip_target)
+            if extract_dir.exists():
+                shutil.rmtree(extract_dir, ignore_errors=True)
+            _safe_extract_zip(zip_target, extract_dir)
+            pkgs = sorted(extract_dir.rglob("*.pkg"))
+            if not pkgs:
+                return {"ok": False, "error": "ZIP 压缩包内未找到 .pkg 安装包"}
+            ok, reason = validate_blackhole_pkg(pkgs[0], check_signature=True)
+            if not ok:
+                return {"ok": False, "error": reason}
+            return install_vbcable_from_bundle(progress_cb=progress_cb, zip_override=pkgs[0])
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            return {"ok": False, "error": f"解压安装包失败: {exc}"}
+
     if not safe_name or not safe_name.lower().endswith(".zip"):
         return {"ok": False, "error": "仅支持导入 .zip 格式的 VB-CABLE 官方安装包"}
     if not raw_bytes or len(raw_bytes) > MAX_VBCABLE_ZIP_BYTES:

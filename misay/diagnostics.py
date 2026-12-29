@@ -16,11 +16,14 @@ from misay.plugins.loader import describe_plugins
 from misay.proc_utils import run_hidden
 
 _WIN_USER_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\/\s\"']+)", re.IGNORECASE)
+_MAC_USER_RE = re.compile(r"(/Users/)([^/\s\"':]+)")
 
 
 def redact_text(text: str) -> str:
-    """Redact Windows user directory names before sharing diagnostics with AI or publicly."""
-    return _WIN_USER_RE.sub(r"\1<USER>", text or "")
+    """Redact Windows/macOS user directory names before sharing diagnostics."""
+    out = _WIN_USER_RE.sub(r"\1<USER>", text or "")
+    out = _MAC_USER_RE.sub(lambda m: m.group(0) if m.group(2) == "<USER>" else f"{m.group(1)}<USER>", out)
+    return out
 
 
 def _list_driverstore_bt_firmware() -> List[Dict[str, Any]]:
@@ -49,7 +52,7 @@ def _list_driverstore_bt_firmware() -> List[Dict[str, Any]]:
 
 
 def _list_audio_endpoints_summary() -> List[str]:
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         try:
             from misay import audio_policy
 
@@ -68,7 +71,7 @@ def _list_audio_endpoints_summary() -> List[str]:
         rows = []
         for d in sd.query_devices():
             api = apis[d["hostapi"]]["name"]
-            if api in ("Windows WASAPI", "MME"):
+            if api in ("Core Audio", "Windows WASAPI", "MME"):
                 if d["max_input_channels"] > 0 or d["max_output_channels"] > 0:
                     rows.append(
                         f"[{api}] in={d['max_input_channels']} out={d['max_output_channels']} "
@@ -145,11 +148,20 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
     """Format diagnostic dict into a copy-paste-ready Markdown prompt for any AI coding agent."""
     repo_url = diag.get("repo_url") or REPO_URL
     raw_base = diag.get("repo_raw_base") or REPO_RAW_BASE
+    env = diag.get("environment") or {}
+    is_mac = env.get("platform") == "darwin" or "macOS" in str(diag.get("os", ""))
+    app_label = "macOS 版 Misay.app" if is_mac else "Windows 版 Misay 安装包"
+    plugin_root = (
+        "~/Library/Application Support/Misay/plugins/"
+        if is_mac
+        else "%LOCALAPPDATA%\\Misay\\plugins\\"
+    )
+    bin_label = "Misay.app" if is_mac else "Misay.exe"
     lines: List[str] = [
         "# Misay 硬件诊断报告（发给 AI 适配用）",
         "",
-        "> **重要说明**：用户本地**仅安装了 Windows 版 Misay 安装包**，**没有下载或克隆源码仓库**；请勿要求用户手动编译或重打包 `Misay.exe`。",
-        "> 请先通过远端 GitHub 仓库阅读规范与模板，再根据下方硬件诊断信息，生成一个可热插拔放入 `%LOCALAPPDATA%\\Misay\\plugins\\` 的单文件 `.py` 插件（重启 `Misay.exe` 即生效）。",
+        f"> **重要说明**：用户本地**仅安装了 {app_label}**，**没有下载或克隆源码仓库**；请勿要求用户手动编译或重打包 `{bin_label}`。",
+        f"> 请先通过远端 GitHub 仓库阅读规范与模板，再根据下方硬件诊断信息，生成一个可热插拔放入 `{plugin_root}` 的单文件 `.py` 插件（重启 `{bin_label}` 即生效）。",
         ">",
         f"> - 远端仓库：`{repo_url}`（分支 `{REPO_BRANCH}`）",
         f"> - 浅克隆参考：`git clone --depth 1 {repo_url}.git`",
@@ -198,16 +210,24 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
         lines.append(f"- Misay 固件缓存 (`{cached_fw.get('cache_dir', '')}`): （空）")
 
     vb = diag.get("vbcable") or {}
+    env = diag.get("environment") or {}
+    is_mac = env.get("platform") == "darwin" or "macOS" in str(diag.get("os", ""))
+    vmic_name = "BlackHole 2ch" if is_mac else "VB-CABLE"
+    plugin_dir_hint = (
+        "~/Library/Application Support/Misay/plugins/"
+        if is_mac
+        else r"%LOCALAPPDATA%\Misay\plugins\\"
+    )
     lines.extend(
         [
             "",
             "## 4. 虚拟麦克风与音频",
-            f"- VB-CABLE 已安装: `{vb.get('installed')}` | 外放受保护: `{vb.get('speaker_protected')}` | CABLE 为默认麦: `{vb.get('is_default_mic')}`",
+            f"- {vmic_name} 已安装: `{vb.get('installed')}` | 外放受保护: `{vb.get('speaker_protected')}` | 虚拟麦为默认输入: `{vb.get('is_default_mic')}`",
             f"- 默认播放: `{vb.get('default_render')}`",
             f"- 默认录音: `{vb.get('default_capture')}`",
             "",
             "## 5. 已加载插件",
-            f"- 用户插件目录: `{diag['plugins']['user_plugins_dir']}`",
+            f"- 用户插件目录: `{diag['plugins']['user_plugins_dir'] or plugin_dir_hint}`",
             "- 固件插件: " + ", ".join(f"`{p['name']}`({p['source']}, p={p['priority']})" for p in diag["plugins"]["firmware"]),
             "- 遥控器插件: " + ", ".join(f"`{p['name']}`({p['source']}, p={p['priority']})" for p in diag["plugins"]["remotes"]),
         ]
@@ -224,8 +244,16 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
             "## 7. 离线兜底：插件接口速查（无法访问 GitHub 时直接按此规范编写）",
             "",
             "- 放置目录（文件名**不要**以 `_` 开头；设置 `priority = 50` 以覆盖内置插件 `100..140`）：",
-            "  - 蓝牙适配器/固件插件：`%LOCALAPPDATA%\\Misay\\plugins\\firmware\\<name>.py`",
-            "  - 遥控器协议插件：`%LOCALAPPDATA%\\Misay\\plugins\\remotes\\<name>.py`",
+            (
+                "  - 蓝牙适配器/固件插件：`~/Library/Application Support/Misay/plugins/firmware/<name>.py`"
+                if is_mac
+                else r"  - 蓝牙适配器/固件插件：`%LOCALAPPDATA%\Misay\plugins\firmware\<name>.py`"
+            ),
+            (
+                "  - 遥控器协议插件：`~/Library/Application Support/Misay/plugins/remotes/<name>.py`"
+                if is_mac
+                else r"  - 遥控器协议插件：`%LOCALAPPDATA%\Misay\plugins\remotes\<name>.py`"
+            ),
             "- 固件插件基类（`FirmwareProvider`）：",
             "  ```python",
             "  from misay.plugins.firmware.base import ControllerVersionInfo, FirmwareContext, FirmwareProvider",

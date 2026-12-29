@@ -60,13 +60,14 @@
 
 Misay 的核心协议解析、mSBC 解码（PyAV）、`ToggleKeyMachine` 状态机和 Web UI 都是跨平台的。移植时只需替换 Windows 专属层：
 
-| 模块 | Windows（当前） | macOS 建议替换 | Linux 建议替换 |
+| 模块 | Windows（当前） | macOS（已实现） | Linux 建议替换 |
 | --- | --- | --- | --- |
-| USB 蓝牙接管 | `winusb_manager.py` (WinUSB + Bumble) | macOS 原生 CoreBluetooth（ATVV/GATT）或独立 USB 棒 libusb | `btusb` 解绑 + Bumble 或 BlueZ `uhid` / GATT |
-| 虚拟麦克风 | `vbcable_manager.py` (`VB-CABLE`) | `BlackHole 2ch` | PipeWire / PulseAudio Null Sink + Remap Source |
-| 默认音频切换 | `audio_policy.py` (COM `IPolicyConfig`) | `SwitchAudioSource` | `pactl set-default-source` |
-| 按键注入 | `input_injector.py` (Win32 `SendInput`) | `CGEventPost` (Accessibility 权限) | `uinput` / `ydotool` / `xdotool` |
-| 托盘/自启 | `tray_app.py` + `schtasks` | `rumps` / `pystray` + LaunchAgent | `pystray` + systemd user service |
+| USB 蓝牙接管 | `winusb_manager.py` (WinUSB + Bumble) | `libusb` + Bumble（免驱直通）及 `mac_ble_corebluetooth.py`（`CoreBluetooth` / `bleak`） | `btusb` 解绑 + Bumble 或 BlueZ `uhid` / GATT |
+| 虚拟麦克风 | `vbcable_manager.py` (`VB-CABLE`) | `vbcable_manager.py` (`BlackHole 2ch` .pkg + CoreAudio 外放保护) | PipeWire / PulseAudio Null Sink + Remap Source |
+| 默认音频切换 | `audio_policy.py` (COM `IPolicyConfig`) | `audio_policy.py` (`CoreAudio.framework` ctypes) | `pactl set-default-source` |
+| 按键注入 | `input_injector.py` (Win32 `SendInput`) | `input_injector.py` (`CGEventPost` + `NSEvent` 媒体键, Accessibility 权限) | `uinput` / `ydotool` / `xdotool` |
+| 托盘/自启 | `tray_app.py` + `schtasks` | `pystray` (`LSUIElement`) + `mac_platform.py` (`LaunchAgent`) | `pystray` + systemd user service |
+| 窗口自动聚焦 | `window_focus.py` (UIA COM) | `window_focus.py` (`ApplicationServices` AXUIElement) | AT-SPI2 / X11 / Wayland |
 
 ---
 

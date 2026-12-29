@@ -89,6 +89,9 @@
     { label: "窗口列表 · 常驻方向键选 (Ctrl+Alt+Tab)", keys: ["lctrl", "lalt", "tab"] },
     { label: "任务视图 · 全屏选窗口 (Win+Tab)", keys: ["lwin", "tab"] },
     { label: "快速切回上一窗口 / 长按连切 (Alt+Tab)", keys: ["lalt", "tab"] },
+    { label: "切换输入框聚焦 / 失焦（评论/刷视频切换）", keys: ["focus:toggle"] },
+    { label: "聚焦当前窗口输入框", keys: ["focus:input"] },
+    { label: "当前输入框失焦（释放上下键）", keys: ["focus:blur"] },
     { label: "截图 (Win+Shift+S)", keys: ["lwin", "lshift", "s"] },
   ];
 
@@ -99,12 +102,19 @@
     lalt: "LAlt",
     ralt: "RAlt",
     alt: "Alt",
+    lopt: "LOpt",
+    ropt: "ROpt",
+    opt: "Opt",
     lshift: "LShift",
     rshift: "RShift",
     shift: "Shift",
     lwin: "LWin",
     rwin: "RWin",
     win: "Win",
+    lcmd: "⌘",
+    rcmd: "R⌘",
+    cmd: "⌘",
+    fn: "Fn",
     up: "↑",
     down: "↓",
     left: "←",
@@ -121,27 +131,75 @@
     end: "End",
     equal: "=",
     minus: "−",
+    grave: "`",
     apps: "Apps",
     vol_up: "音量+",
     vol_down: "音量−",
     vol_mute: "静音",
     "sticky:lalt+tab": "智能连按 Alt+Tab",
     "sticky:lctrl+tab": "智能连按 Ctrl+Tab",
+    "sticky:lcmd+tab": "智能连按 ⌘+Tab",
+    "focus:toggle": "聚焦 / 失焦",
+    "focus:input": "聚焦输入框",
+    "focus:blur": "输入框失焦",
     play_pause: "播放/暂停",
     next_track: "下一曲",
     prev_track: "上一曲",
   };
 
+  const MAC_ACTION_OPTIONS = [
+    { label: "— 常用动作 (macOS) —", keys: null },
+    { label: "禁用（无动作）", keys: [] },
+    { label: "方向上", keys: ["up"] },
+    { label: "方向下", keys: ["down"] },
+    { label: "方向左", keys: ["left"] },
+    { label: "方向右", keys: ["right"] },
+    { label: "上一页 PageUp", keys: ["pageup"] },
+    { label: "下一页 PageDown", keys: ["pagedown"] },
+    { label: "回车 Enter", keys: ["enter"] },
+    { label: "退出 Esc", keys: ["esc"] },
+    { label: "退格删除 Backspace", keys: ["backspace"] },
+    { label: "播放/暂停", keys: ["play_pause"] },
+    { label: "下一曲", keys: ["next_track"] },
+    { label: "上一曲", keys: ["prev_track"] },
+    { label: "音量 +", keys: ["vol_up"] },
+    { label: "音量 −", keys: ["vol_down"] },
+    { label: "静音", keys: ["vol_mute"] },
+    { label: "空格 Space", keys: ["space"] },
+    { label: "切换应用 · 智能连按 / 长按多选 (⌘+Tab)", keys: ["sticky:lcmd+tab"] },
+    { label: "快速切换应用 (⌘+Tab)", keys: ["lcmd", "tab"] },
+    { label: "同应用切窗口 (⌘+`)", keys: ["lcmd", "grave"] },
+    { label: "调度中心 (⌃+↑)", keys: ["lctrl", "up"] },
+    { label: "关闭标签 (⌘+W)", keys: ["lcmd", "w"] },
+    { label: "复制 (⌘+C)", keys: ["lcmd", "c"] },
+    { label: "粘贴 (⌘+V)", keys: ["lcmd", "v"] },
+    { label: "撤销 (⌘+Z)", keys: ["lcmd", "z"] },
+    { label: "截图 (⌘+⇧+4)", keys: ["lcmd", "lshift", "4"] },
+    { label: "切换输入框聚焦 / 失焦（评论/刷视频切换）", keys: ["focus:toggle"] },
+    { label: "聚焦当前窗口输入框", keys: ["focus:input"] },
+    { label: "当前输入框失焦（释放上下键）", keys: ["focus:blur"] },
+  ];
+
+  function isMacPlatform() {
+    return appState?.platform === "darwin";
+  }
+
+  function getActionOptions() {
+    return isMacPlatform() ? MAC_ACTION_OPTIONS : ACTION_OPTIONS;
+  }
+
   function codeToMisayKey(code) {
+    const isMac = isMacPlatform();
     const fixed = {
       ControlLeft: "lctrl",
       ControlRight: "rctrl",
-      AltLeft: "lalt",
-      AltRight: "ralt",
+      AltLeft: isMac ? "lopt" : "lalt",
+      AltRight: isMac ? "ropt" : "ralt",
       ShiftLeft: "lshift",
       ShiftRight: "rshift",
-      MetaLeft: "lwin",
-      MetaRight: "rwin",
+      MetaLeft: isMac ? "lcmd" : "lwin",
+      MetaRight: isMac ? "rcmd" : "rwin",
+      Fn: "fn",
       ArrowUp: "up",
       ArrowDown: "down",
       ArrowLeft: "left",
@@ -196,6 +254,8 @@
   let userPickedStep = false;
   let expandedStep = 1;
   let stepDoneSnapshot = { 1: false, 2: false, 3: false };
+  let lastFocusRulesJson = "";
+  let windowsLoadedOnce = false;
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -265,6 +325,10 @@
       if (panel) panel.hidden = !active;
     }
     if (focusTab) tabEl.focus();
+    if (tabEl?.id === "tab-keys" && !windowsLoadedOnce && appState) {
+      windowsLoadedOnce = true;
+      refreshOpenWindows().catch(() => {});
+    }
   }
   tabs.forEach((tab, idx) => {
     tab.addEventListener("click", () => selectTab(tab));
@@ -406,7 +470,7 @@
       desc.className = "preset-desc";
       desc.textContent = meta.mode === "audio_only"
         ? "仅输出音频，不发送快捷键"
-        : (meta.mode === "tap" ? "点按切换触发" : "按住持续触发");
+        : (meta.mode === "tap" ? "点按切换触发" : (meta.mode === "double_tap" ? "双击切换触发" : "按住持续触发"));
       btn.append(name, desc);
       if (meta.keys?.length) {
         const kg = document.createElement("span");
@@ -510,7 +574,8 @@
       const sel = document.createElement("select");
       sel.className = "select-input";
       sel.setAttribute("aria-label", `${BUTTON_LABELS[token] || token} 常用动作`);
-      ACTION_OPTIONS.forEach((opt, i) => {
+      const options = getActionOptions();
+      options.forEach((opt, i) => {
         const o = document.createElement("option");
         o.value = String(i);
         o.textContent = opt.label;
@@ -524,7 +589,7 @@
         sel.appendChild(o);
       });
       sel.addEventListener("change", async () => {
-        const opt = ACTION_OPTIONS[Number(sel.value)];
+        const opt = options[Number(sel.value)];
         if (!opt || opt.keys === null) return;
         try {
           const r = await api("/api/mappings", {
@@ -565,26 +630,107 @@
     return s;
   }
 
+  function applyPlatformCopy() {
+    const isMac = isMacPlatform();
+    const s1Title = document.getElementById("wiz-step1-title");
+    const s1Sub = document.getElementById("wiz-vb-subtitle");
+    const flowOut = document.getElementById("wiz-flow-out-name");
+    const trustRow = document.getElementById("wiz-trust-row");
+    const impSum = document.getElementById("wiz-import-summary");
+    const impDesc = document.getElementById("wiz-import-desc");
+    const impBtn = document.getElementById("btn-import-vbcable");
+    const impInput = document.getElementById("input-vbcable-file");
+    const s2Title = document.getElementById("wiz-step2-title");
+    const s2Sub = document.getElementById("wiz-step2-subtitle");
+    const restoreBtn = document.getElementById("btn-restore-bt");
+    const pluginsDesc = document.getElementById("plugins-desc-text");
+    if (isMac) {
+      if (s1Title) s1Title.textContent = "安装虚拟麦克风（BlackHole 2ch）";
+      if (s1Sub) s1Sub.textContent = "将遥控器语音变成 macOS 通用麦克风输入，自动保护 Mac mini 扬声器";
+      if (flowOut) flowOut.textContent = "BlackHole 2ch";
+      if (trustRow) {
+        trustRow.replaceChildren(
+          Object.assign(document.createElement("span"), { className: "trust-chip", textContent: "Apple 官方公证签名" }),
+          Object.assign(document.createElement("span"), { className: "trust-chip", textContent: "SHA-256 校验" }),
+          Object.assign(document.createElement("span"), { className: "trust-chip", textContent: "自动保护默认外放音箱" })
+        );
+      }
+      if (impSum) impSum.textContent = "下载慢或离线环境？手动导入 BlackHole .pkg / .zip";
+      if (impDesc) impDesc.textContent = "点击一键安装会自动下载并校验 BlackHole 2ch 官方安装包（Apple 公证 + SHA-256 校验），需一次管理员密码完成驱动安装。也可以手动导入本地 .pkg 或包含 .pkg 的 .zip（上限 18 MB）。";
+      if (impBtn) impBtn.textContent = "手动导入 BlackHole PKG/ZIP";
+      if (impInput) impInput.accept = ".pkg,.zip";
+      if (s2Title) s2Title.textContent = "选择蓝牙适配器（USB 蓝牙棒免驱直通 / 内置蓝牙）";
+      if (s2Sub) s2Sub.textContent = "macOS 外置 USB 蓝牙棒通过 libusb 免驱直通，不影响本机蓝牙键鼠耳机；已屏蔽网卡与存储设备";
+      if (restoreBtn) restoreBtn.textContent = "取消选择适配器";
+      if (pluginsDesc) {
+        pluginsDesc.textContent = "如果换了其他蓝牙棒或遥控器，复制脱敏硬件报告（已内置远端仓库直链与离线接口速查），把 AI 生成的 .py 插件放进 ~/Library/Application Support/Misay/plugins/ 重启即生效。";
+      }
+      const compDesc = document.querySelector("#setup-complete-card p");
+      if (compDesc) {
+        compDesc.textContent = "虚拟麦克风（BlackHole 2ch）、蓝牙适配器与遥控器配对都已配置完成，现在可以随时按语音键说话。";
+      }
+      const quickRow = document.querySelector(".quick-rule-row");
+      if (quickRow && quickRow.dataset.platform !== "darwin") {
+        quickRow.dataset.platform = "darwin";
+        quickRow.replaceChildren(Object.assign(document.createElement("span"), { className: "muted-text", textContent: "一键添加：" }));
+        const macRules = [
+          { match: "WeChat", match_type: "process", mode: "auto_input", label: "微信" },
+          { match: "IINA", match_type: "process", mode: "window_only", label: "IINA" },
+          { match: "bilibili", match_type: "auto", mode: "window_only", label: "B站" },
+          { match: "Google Chrome", match_type: "process", mode: "window_only", label: "Chrome" },
+          { match: "Orca", match_type: "process", mode: "auto_input", label: "Orca" },
+        ];
+        macRules.forEach((rule) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn-secondary btn-sm";
+          b.textContent = `${rule.label} · ${rule.mode === "auto_input" ? "自动聚焦" : "仅激活窗口"}`;
+          b.addEventListener("click", async () => {
+            try {
+              await upsertFocusRule(rule);
+              if (windowsLoadedOnce) await refreshOpenWindows().catch(() => {});
+            } catch (err) {
+              showToast(`添加规则失败：${err.message}`);
+            }
+          });
+          quickRow.appendChild(b);
+        });
+      }
+    }
+  }
+
   function renderEnvironment(env, vb) {
     const osEl = document.getElementById("env-os-label");
     const chipsEl = document.getElementById("env-chips");
     const micAlert = document.getElementById("env-mic-alert");
+    const axAlert = document.getElementById("env-ax-alert");
     if (!env || !osEl || !chipsEl) return;
 
-    const form = env.form_factor === "laptop" ? "笔记本电脑" : "台式机";
-    const osText = env.os_build ? `${env.os_name} (${env.os_build})` : (env.os_name || "Windows");
+    const isMac = env.platform === "darwin" || isMacPlatform();
+    const form = env.form_factor === "laptop" ? (isMac ? "MacBook" : "笔记本电脑") : (isMac ? (env.model_name || "Mac mini / 桌面") : "台式机");
+    const osText = env.os_build ? `${env.os_name} (${env.os_build})` : (env.os_name || (isMac ? "macOS" : "Windows"));
     osEl.textContent = `${osText} · ${form}`;
 
     chipsEl.replaceChildren();
     chipsEl.appendChild(makeChip(env.is_admin ? "管理员权限" : "非管理员（可能受限）", env.is_admin ? "env-chip-ok" : "env-chip-warn"));
     chipsEl.appendChild(makeChip(vb.speaker_protected ? "外放已保护" : "外放待检查", vb.speaker_protected ? "env-chip-ok" : "env-chip-warn"));
-    chipsEl.appendChild(makeChip(env.mic_privacy_ok !== false ? "麦克风权限正常" : "麦克风权限已关闭", env.mic_privacy_ok !== false ? "env-chip-ok" : "env-chip-warn"));
-    if (env.webview2_installed) {
-      chipsEl.appendChild(makeChip("原生 WebView2", "env-chip-ok"));
+    if (isMac) {
+      chipsEl.appendChild(makeChip(env.accessibility_trusted ? "辅助功能已授权" : "辅助功能未授权", env.accessibility_trusted ? "env-chip-ok" : "env-chip-warn"));
+      if (env.webview2_installed) {
+        chipsEl.appendChild(makeChip("原生 WKWebView", "env-chip-ok"));
+      }
+    } else {
+      chipsEl.appendChild(makeChip(env.mic_privacy_ok !== false ? "麦克风权限正常" : "麦克风权限已关闭", env.mic_privacy_ok !== false ? "env-chip-ok" : "env-chip-warn"));
+      if (env.webview2_installed) {
+        chipsEl.appendChild(makeChip("原生 WebView2", "env-chip-ok"));
+      }
     }
 
     if (micAlert) {
       micAlert.hidden = env.mic_privacy_ok !== false;
+    }
+    if (axAlert) {
+      axAlert.hidden = !(isMac && env.accessibility_trusted === false);
     }
   }
 
@@ -592,7 +738,15 @@
     const states = [
       { n: 1, done: step1Done, sub: step1Done ? "已就绪" : "待安装驱动" },
       { n: 2, done: step2Done, sub: step2Done ? "已接管" : "待选择蓝牙" },
-      { n: 3, done: step3Done, sub: step3Done ? "已连接" : (appState?.bond_exists ? "待按键唤醒" : (bleStatus === "scanning" ? "扫描中…" : "待配对")) },
+      {
+        n: 3,
+        done: step3Done,
+        sub: step3Done
+          ? "已连接"
+          : (bleStatus === "error"
+            ? (isMacPlatform() ? "需切换蓝牙棒" : "连接受阻")
+            : (appState?.bond_exists ? "待按键唤醒" : (bleStatus === "scanning" ? "扫描中…" : "待配对"))),
+      },
     ];
     states.forEach((s) => {
       const pill = document.getElementById(`stepper-${s.n}`);
@@ -650,7 +804,10 @@
     renderEnvironment(env, vb);
     updateStepperVisual(step1Done, step2Done, step3Done, ble.status);
 
-    // Step 1: VB-CABLE
+    applyPlatformCopy();
+    const isMac = isMacPlatform();
+    const driverLabel = isMac ? "BlackHole 2ch" : "VB-CABLE";
+    // Step 1: VB-CABLE / BlackHole 2ch
     const vbBadge = document.getElementById("wiz-vb-badge");
     vbBadge.className = step1Done ? "badge badge-ok" : "badge badge-pending";
     vbBadge.textContent = step1Done ? "已就绪" : "待安装";
@@ -659,14 +816,14 @@
     if (vbBtn) {
       vbBtn.textContent = step1Done
         ? "重新检查 / 修复虚拟麦"
-        : (vb.bundled_zip ? "一键安装内置 VB-CABLE" : "一键加速安装 VB-CABLE");
+        : (isMac ? (vb.cached_pkg ? "安装已缓存 BlackHole 2ch" : "一键安装 BlackHole 2ch") : (vb.bundled_zip ? "一键安装内置 VB-CABLE" : "一键加速安装 VB-CABLE"));
       vbBtn.className = step1Done ? "btn btn-secondary" : "btn btn-primary";
     }
 
     const vbGrid = document.getElementById("wiz-vb-details");
     vbGrid.replaceChildren();
     const tiles = [
-      { label: "默认播放外放（应保持音箱）", val: `${vb.default_render?.name || "未检测"}${vb.speaker_protected ? "" : "（⚠ 勿设为 CABLE）"}` },
+      { label: "默认播放外放（应保持音箱）", val: `${vb.default_render?.name || "未检测"}${vb.speaker_protected ? "" : (isMac ? "（⚠ 勿设为 BlackHole）" : "（⚠ 勿设为 CABLE）")}` },
       { label: "默认录音麦克风", val: `${vb.default_capture?.name || "未检测"}${vb.is_default_mic ? " · 已生效" : ""}` },
       { label: "Misay 实时音频引擎", val: appState.audio_ready ? `已就绪 · ${appState.audio_device}` : (step1Done ? "等待刷新" : "安装完成后自动启用") },
     ];
@@ -694,11 +851,15 @@
       if (hasRecommendedUsb) {
         btBanner.hidden = false;
         btBanner.className = "callout callout-info";
-        btBanner.textContent = "已检测到推荐的独立 Realtek USB 蓝牙棒，接管后不会影响 Wi-Fi 或有线网络。";
+        btBanner.textContent = isMac
+          ? "已检测到推荐的独立 Realtek USB 蓝牙棒，macOS 下直接通过 libusb 免驱通信，不影响本机蓝牙与网络。"
+          : "已检测到推荐的独立 Realtek USB 蓝牙棒，接管后不会影响 Wi-Fi 或有线网络。";
       } else if (onlyBuiltin && !step2Done) {
         btBanner.hidden = false;
         btBanner.className = "callout callout-warn";
-        btBanner.textContent = `当前仅检测到电脑内置蓝牙${env.form_factor === "laptop" ? "（笔记本）" : ""}${pairedCnt > 0 ? `，且系统当前有 ${pairedCnt} 个已连接/已配对蓝牙设备` : ""}。接管会停用 Windows 原生蓝牙（蓝牙耳机/键鼠会断开，Wi-Fi 不受影响）；若平时仍需使用其他蓝牙外设，建议另插一个 ¥15–39 的 Realtek USB 蓝牙棒。`;
+        btBanner.textContent = isMac
+          ? "当前未检测到外置 USB 蓝牙棒。由于 macOS 系统内置蓝牙（与 Windows 一样）硬性拦截了小米 4S 遥控器的 0x1812 私有语音通道，请将独立 USB 蓝牙棒（如绿联 RTL8851BU / TP-Link UB500 RTL8761BU）插入 Mac mini USB 口（纯 Type-C 接口的 Mac mini M4 / MacBook 可通过 USB-C 转接头或扩展坞接入）——macOS 下无需装任何驱动，插上即自动识别直连，且不影响原有的蓝牙键盘、鼠标或耳机。"
+          : `当前仅检测到电脑内置蓝牙${env.form_factor === "laptop" ? "（笔记本）" : ""}${pairedCnt > 0 ? `，且系统当前有 ${pairedCnt} 个已连接/已配对蓝牙设备` : ""}。接管会停用 Windows 原生蓝牙（蓝牙耳机/键鼠会断开，Wi-Fi 不受影响）；若平时仍需使用其他蓝牙外设，建议另插一个 ¥15–39 的 Realtek USB 蓝牙棒。`;
       } else if (!dongles.length) {
         btBanner.hidden = false;
         btBanner.className = "callout callout-warn";
@@ -774,9 +935,11 @@
 
         const sub = document.createElement("div");
         sub.className = "dongle-sub";
-        const drvTxt = d.is_winusb
-          ? (isInUseOk ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）") : "WinUSB 需重启接口")
-          : `当前为原厂蓝牙驱动 (${d.service || d.inf || "未接管"})`;
+        const drvTxt = isMac
+          ? (isInUseOk ? (d.moniker === "corebluetooth:builtin" ? "CoreBluetooth 已启用" : "libusb 免驱直通就绪") : "可点击启用")
+          : (d.is_winusb
+            ? (isInUseOk ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）") : "WinUSB 需重启接口")
+            : `当前为原厂蓝牙驱动 (${d.service || d.inf || "未接管"})`);
         sub.textContent = `${d.chip_hint || "USB 蓝牙"} · ${drvTxt}`;
 
         info.append(nameRow, sub);
@@ -784,21 +947,29 @@
         const act = document.createElement("button");
         act.type = "button";
         act.className = d.is_winusb ? "btn btn-secondary btn-sm" : (d.support_tier === "recommended" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm");
-        act.textContent = isInUseOk ? "已接管" : (d.is_winusb ? "重新接管" : "接管此蓝牙棒");
+        act.textContent = isMac
+          ? (isInUseOk ? "已启用" : "启用此适配器")
+          : (isInUseOk ? "已接管" : (d.is_winusb ? "重新接管" : "接管此蓝牙棒"));
         act.disabled = isInUseOk || d.is_disabled;
         act.addEventListener("click", async () => {
-          const pairedCnt = Number(env.paired_bt_devices_count || 0);
-          const extraWarn = d.is_builtin_likely
-            ? `\n\n⚠ 这是电脑内置蓝牙，接管后 Windows 系统蓝牙会被停用${pairedCnt > 0 ? `，当前 ${pairedCnt} 个已配对蓝牙设备会断开` : ""}（Wi-Fi 不受影响）。`
-            : "（不影响 Wi-Fi 和有线网卡，可随时一键恢复原厂驱动）。";
-          const ok = await askConfirm(
-            "确认接管蓝牙适配器",
-            `将把「${d.name}」切换到官方 WinUSB 驱动供小米遥控器独占使用${extraWarn}`,
-            "确认接管"
-          );
+          const ok = isMac
+            ? await askConfirm(
+              "确认启用蓝牙适配器",
+              `将使用「${d.name}」连接小米遥控器（macOS 无需替换系统驱动，不会影响 Wi-Fi 或现有蓝牙外设）。`,
+              "确认启用"
+            )
+            : await askConfirm(
+              "确认接管蓝牙适配器",
+              `将把「${d.name}」切换到官方 WinUSB 驱动供小米遥控器独占使用${
+                d.is_builtin_likely
+                  ? `\n\n⚠ 这是电脑内置蓝牙，接管后 Windows 系统蓝牙会被停用${Number(env.paired_bt_devices_count || 0) > 0 ? `，当前 ${Number(env.paired_bt_devices_count || 0)} 个已配对蓝牙设备会断开` : ""}（Wi-Fi 不受影响）。`
+                  : "（不影响 Wi-Fi 和有线网卡，可随时一键恢复原厂驱动）。"
+              }`,
+              "确认接管"
+            );
           if (!ok) return;
           resetProgress();
-          setProgressBusy(true, "正在接管蓝牙适配器…");
+          setProgressBusy(true, isMac ? "正在启用蓝牙适配器…" : "正在接管蓝牙适配器…");
           try {
             await api("/api/setup/winusb-takeover", {
               method: "POST",
@@ -865,6 +1036,197 @@
     }
   }
 
+  const FOCUS_MODE_LABELS = {
+    auto_input: "自动聚焦输入框",
+    window_only: "仅激活窗口",
+    off: "不干预",
+  };
+  const FOCUS_MATCH_TYPE_LABELS = {
+    auto: "智能匹配",
+    process: "进程名",
+    title: "窗口标题",
+  };
+  const FOCUS_SOURCE_LABELS = {
+    user_rule: "自定义",
+    builtin_media: "内置媒体默认",
+    default: "全局默认",
+  };
+
+  async function saveFocusRules(rules, msg = "已保存窗口聚焦规则") {
+    const res = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ focus_rules: rules }),
+    });
+    if (appState && res.state?.config) {
+      appState.config.focus_rules = res.state.config.focus_rules || [];
+    } else if (appState) {
+      appState.config.focus_rules = rules;
+    }
+    renderFocusRules(true);
+    showToast(msg);
+  }
+
+  async function upsertFocusRule(rule) {
+    const cur = Array.isArray(appState?.config?.focus_rules) ? [...appState.config.focus_rules] : [];
+    const targetMatch = String(rule.match || "").trim().toLowerCase();
+    const targetType = rule.match_type || "auto";
+    if (!targetMatch) return;
+    const idx = cur.findIndex(
+      (r) => String(r.match || "").trim().toLowerCase() === targetMatch && (r.match_type || "auto") === targetType
+    );
+    if (idx >= 0) {
+      cur[idx] = { ...cur[idx], ...rule };
+    } else {
+      cur.unshift(rule);
+    }
+    await saveFocusRules(cur, `已设置「${rule.label || rule.match}」→ ${FOCUS_MODE_LABELS[rule.mode] || rule.mode}`);
+  }
+
+  function renderFocusRules(force = false) {
+    if (!appState) return;
+    const tbody = document.getElementById("focus-rules-tbody");
+    if (!tbody) return;
+    const rules = Array.isArray(appState.config.focus_rules) ? appState.config.focus_rules : [];
+    const snap = JSON.stringify(rules);
+    if (!force && snap === lastFocusRulesJson) return;
+    lastFocusRulesJson = snap;
+    tbody.replaceChildren();
+
+    if (!rules.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "muted-text";
+      td.textContent = "暂无自定义规则（当前仅使用内置媒体默认与全局开关）。";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    rules.forEach((rule, idx) => {
+      const tr = document.createElement("tr");
+
+      const tdMatch = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = rule.label ? `${rule.label} (${rule.match})` : rule.match;
+      tdMatch.appendChild(strong);
+
+      const tdType = document.createElement("td");
+      const tag = document.createElement("span");
+      tag.className = "badge badge-neutral";
+      tag.textContent = FOCUS_MATCH_TYPE_LABELS[rule.match_type || "auto"] || "智能匹配";
+      tdType.appendChild(tag);
+
+      const tdMode = document.createElement("td");
+      const sel = document.createElement("select");
+      sel.className = "select-input";
+      sel.setAttribute("aria-label", `${rule.match} 聚焦策略`);
+      Object.entries(FOCUS_MODE_LABELS).forEach(([k, label]) => {
+        const o = document.createElement("option");
+        o.value = k;
+        o.textContent = label;
+        if (rule.mode === k) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener("change", async () => {
+        const next = rules.map((r, i) => (i === idx ? { ...r, mode: sel.value } : r));
+        try {
+          await saveFocusRules(next, `已更新「${rule.label || rule.match}」`);
+        } catch (err) {
+          showToast(`更新失败：${err.message}`);
+          renderFocusRules(true);
+        }
+      });
+      tdMode.appendChild(sel);
+
+      const tdAct = document.createElement("td");
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn btn-danger-outline btn-sm";
+      del.textContent = "删除";
+      del.addEventListener("click", async () => {
+        const next = rules.filter((_, i) => i !== idx);
+        try {
+          await saveFocusRules(next, `已删除「${rule.label || rule.match}」规则`);
+        } catch (err) {
+          showToast(`删除失败：${err.message}`);
+        }
+      });
+      tdAct.appendChild(del);
+
+      tr.append(tdMatch, tdType, tdMode, tdAct);
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function refreshOpenWindows() {
+    const box = document.getElementById("open-windows-list");
+    if (!box) return;
+    const r = await api("/api/windows");
+    const wins = Array.isArray(r.windows) ? r.windows : [];
+    box.replaceChildren();
+    if (!wins.length) {
+      box.hidden = false;
+      const empty = document.createElement("div");
+      empty.className = "muted-text";
+      empty.textContent = "未获取到其他可见窗口。";
+      box.appendChild(empty);
+      return;
+    }
+    box.hidden = false;
+    wins.forEach((w) => {
+      const row = document.createElement("div");
+      row.className = "open-window-item";
+
+      const info = document.createElement("div");
+      info.className = "open-window-info";
+      const t = document.createElement("strong");
+      t.textContent = w.title || w.process || "未命名窗口";
+      const sub = document.createElement("span");
+      sub.className = "muted-text mono";
+      sub.textContent = `${w.process || "未知进程"}${w.minimized ? " · 已最小化" : ""}`;
+      info.append(t, sub);
+
+      const badge = document.createElement("span");
+      badge.className = `badge ${w.mode === "auto_input" ? "badge-accent" : (w.mode === "off" ? "badge-neutral" : "badge-pending")}`;
+      badge.textContent = `${FOCUS_MODE_LABELS[w.mode] || w.mode} · ${FOCUS_SOURCE_LABELS[w.source] || w.source}`;
+
+      const sel = document.createElement("select");
+      sel.className = "select-input open-window-select";
+      sel.setAttribute("aria-label", `为 ${w.process || w.title} 设置聚焦规则`);
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "设为规则…";
+      sel.appendChild(ph);
+      Object.entries(FOCUS_MODE_LABELS).forEach(([k, label]) => {
+        const o = document.createElement("option");
+        o.value = k;
+        o.textContent = label;
+        sel.appendChild(o);
+      });
+      sel.addEventListener("change", async () => {
+        const mode = sel.value;
+        sel.value = "";
+        if (!mode) return;
+        const useProc = Boolean(w.process);
+        try {
+          await upsertFocusRule({
+            match: useProc ? w.process : w.title.slice(0, 40),
+            match_type: useProc ? "process" : "title",
+            mode,
+            label: (w.title || w.process || "").slice(0, 24),
+          });
+          await refreshOpenWindows();
+        } catch (err) {
+          showToast(`添加规则失败：${err.message}`);
+        }
+      });
+
+      row.append(info, badge, sel);
+      box.appendChild(row);
+    });
+  }
+
   function renderLiveState() {
     if (!appState) return;
     const vChip = document.getElementById("version-chip");
@@ -894,9 +1256,13 @@
 
     const bleErrBanner = document.getElementById("ble-error-banner");
     const bleErrText = document.getElementById("ble-error-text");
+    const pairErrBanner = document.getElementById("wiz-pair-error-banner");
+    const pairErrText = document.getElementById("wiz-pair-error-text");
     const showBleErr = status === "error" && Boolean(ble.last_error);
     if (bleErrBanner) bleErrBanner.hidden = !showBleErr;
     if (bleErrText) bleErrText.textContent = showBleErr ? ble.last_error : "";
+    if (pairErrBanner) pairErrBanner.hidden = !showBleErr;
+    if (pairErrText) pairErrText.textContent = showBleErr ? ble.last_error : "";
 
     document.getElementById("stat-frames").textContent = String(ble.frames_total || 0);
     document.getElementById("stat-drops").textContent = String(ble.drops_total || 0);
@@ -919,11 +1285,16 @@
     document.getElementById("tail-value").textContent = `${tail} ms`;
 
     document.getElementById("chk-keymap").checked = Boolean(appState.config.enable_key_mapping);
+    const chkAutoFocus = document.getElementById("chk-auto-focus");
+    if (chkAutoFocus) {
+      chkAutoFocus.checked = appState.config.auto_focus_after_switch !== false;
+    }
     document.getElementById("chk-autostart").checked = Boolean(appState.autostart);
 
     renderMicModes();
     renderPresets();
     if (!recordingTarget) renderMappings();
+    renderFocusRules();
     renderSetup();
   }
 
@@ -1092,7 +1463,7 @@
       const r = await api("/api/actions/set-default-mic", { method: "POST" });
       appState.vbcable = r.vbcable;
       renderSetup();
-      showToast("已将 CABLE Output 设为默认麦克风");
+      showToast(isMacPlatform() ? "已将 BlackHole 2ch 设为默认麦克风" : "已将 CABLE Output 设为默认麦克风");
     } catch (e) {
       showToast(e.message);
     }
@@ -1104,9 +1475,18 @@
   document.getElementById("btn-open-mic-privacy")?.addEventListener("click", async () => {
     try {
       await api("/api/actions/open-mic-privacy", { method: "POST" });
-      showToast("已打开 Windows 麦克风隐私设置");
+      showToast(isMacPlatform() ? "已打开 macOS 麦克风隐私设置" : "已打开 Windows 麦克风隐私设置");
     } catch (e) {
       showToast(`打开设置失败：${e.message}`);
+    }
+  });
+
+  document.getElementById("btn-open-accessibility")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/actions/open-accessibility", { method: "POST" });
+      showToast(r.accessibility_trusted ? "辅助功能权限已就绪" : "请在系统设置中勾选 Misay / 终端");
+    } catch (e) {
+      showToast(`打开辅助功能设置失败：${e.message}`);
     }
   });
 
@@ -1139,6 +1519,16 @@
     } catch (err) {
       e.target.checked = !e.target.checked;
       showToast(`切换按键映射失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("chk-auto-focus")?.addEventListener("change", async (e) => {
+    try {
+      await api("/api/config", { method: "POST", body: JSON.stringify({ auto_focus_after_switch: e.target.checked }) });
+      showToast(e.target.checked ? "已开启切换窗口后自动聚焦输入框" : "已关闭切换后自动聚焦输入框");
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(`切换自动聚焦设置失败：${err.message}`);
     }
   });
 
@@ -1181,6 +1571,47 @@
     }
   });
 
+  document.getElementById("btn-refresh-windows")?.addEventListener("click", async () => {
+    try {
+      await refreshOpenWindows();
+      showToast("已刷新当前打开的窗口列表");
+    } catch (err) {
+      showToast(`刷新窗口失败：${err.message}`);
+    }
+  });
+
+  document.querySelectorAll("[data-quick-rule]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const rule = JSON.parse(btn.dataset.quickRule || "{}");
+        await upsertFocusRule(rule);
+        if (windowsLoadedOnce) await refreshOpenWindows().catch(() => {});
+      } catch (err) {
+        showToast(`添加规则失败：${err.message}`);
+      }
+    });
+  });
+
+  document.getElementById("focus-rule-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = document.getElementById("focus-rule-match");
+    const mtype = document.getElementById("focus-rule-type")?.value || "auto";
+    const mode = document.getElementById("focus-rule-mode")?.value || "window_only";
+    const match = (input?.value || "").trim();
+    if (!match) {
+      showToast("请输入进程名或窗口标题关键词");
+      input?.focus();
+      return;
+    }
+    try {
+      await upsertFocusRule({ match, match_type: mtype, mode });
+      if (input) input.value = "";
+      if (windowsLoadedOnce) await refreshOpenWindows().catch(() => {});
+    } catch (err) {
+      showToast(`添加规则失败：${err.message}`);
+    }
+  });
+
   document.getElementById("btn-reset-mappings").addEventListener("click", async () => {
     const ok = await askConfirm("恢复默认按键映射", "将清空所有自定义按键设置并恢复为默认配置，是否继续？", "恢复默认");
     if (!ok) return;
@@ -1212,7 +1643,7 @@
 
   document.getElementById("btn-install-vbcable").addEventListener("click", async () => {
     resetProgress();
-    setProgressBusy(true, "正在下载并安装 VB-CABLE…");
+    setProgressBusy(true, isMacPlatform() ? "正在下载并安装 BlackHole 2ch…" : "正在下载并安装 VB-CABLE…");
     try {
       await api("/api/setup/vbcable-install", { method: "POST" });
     } catch (e) {
@@ -1230,12 +1661,12 @@
     const file = inp.files && inp.files[0];
     inp.value = "";
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      showToast("ZIP 安装包超过 10 MB 上限");
+    if (file.size > (isMacPlatform() ? 18 : 10) * 1024 * 1024) {
+      showToast(isMacPlatform() ? "安装包超过 18 MB 上限" : "ZIP 安装包超过 10 MB 上限");
       return;
     }
     resetProgress();
-    setProgressBusy(true, "正在校验并安装本地 VB-CABLE ZIP…");
+    setProgressBusy(true, isMacPlatform() ? "正在校验并安装本地 BlackHole 安装包…" : "正在校验并安装本地 VB-CABLE ZIP…");
     try {
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -1312,14 +1743,17 @@
   });
 
   document.getElementById("btn-restore-bt").addEventListener("click", async () => {
+    const isMac = isMacPlatform();
     const ok = await askConfirm(
-      "恢复原厂蓝牙驱动",
-      "将把当前接管的蓝牙适配器恢复为原厂/系统驱动，期间遥控器连接会暂停。是否继续？",
-      "恢复驱动"
+      isMac ? "取消选择蓝牙适配器" : "恢复原厂蓝牙驱动",
+      isMac
+        ? "将清除当前选择的蓝牙适配器并暂停连接（macOS 无需修改系统驱动）。是否继续？"
+        : "将把当前接管的蓝牙适配器恢复为原厂/系统驱动，期间遥控器连接会暂停。是否继续？",
+      isMac ? "取消选择" : "恢复驱动"
     );
     if (!ok) return;
     resetProgress();
-    setProgressBusy(true, "正在恢复原厂蓝牙驱动…");
+    setProgressBusy(true, isMac ? "正在取消选择适配器…" : "正在恢复原厂蓝牙驱动…");
     try {
       await api("/api/setup/winusb-restore", {
         method: "POST",

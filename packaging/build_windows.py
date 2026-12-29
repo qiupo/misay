@@ -42,7 +42,11 @@ def verify_clean_dist(dist_app_dir: Path, check_webview_bins: bool = True) -> No
         if not p.is_file():
             continue
         low = p.name.lower()
-        if low.endswith(".dat") or ("vbcable" in low and low.endswith(".zip")):
+        if (
+            low.endswith(".dat")
+            or ("vbcable" in low and low.endswith(".zip"))
+            or ("blackhole" in low and low.endswith(".pkg"))
+        ):
             forbidden.append(str(p.relative_to(dist_app_dir)))
     if forbidden:
         raise RuntimeError(f"Proprietary binary leaked into dist: {forbidden}")

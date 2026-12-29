@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import logging
+import sys
 import threading
 from typing import TYPE_CHECKING, Deque, List, Optional, Tuple
 
@@ -21,7 +22,7 @@ H2_SEQ = (0x08, 0x38, 0xC8, 0xF8)
 MSBC_SYNCWORD = 0xAD
 MSBC_SR = 16000
 
-_HOSTAPI_PREFERENCE = ("Windows WASAPI", "Windows DirectSound", "MME")
+_HOSTAPI_PREFERENCE = ("Core Audio", "Windows WASAPI", "Windows DirectSound", "MME")
 _PA_REINIT_LOCK = threading.Lock()
 
 
@@ -130,6 +131,11 @@ def _is_vbcable_output_match(name: str, substring: str) -> bool:
     if needle in low:
         return True
     if needle == "cable input":
+        if sys.platform == "darwin" and (
+            "blackhole 2ch" in low
+            or ("blackhole" in low and "16ch" not in low and "64ch" not in low)
+        ):
+            return True
         return (
             "vb-audio virtual cable" in low
             and "16 ch" not in low

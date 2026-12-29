@@ -38,6 +38,8 @@ def get_data_dir() -> Path:
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA")
         base = Path(local_app) / "Misay" if local_app else LEGACY_DIR
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "Misay"
     else:
         base = Path.home() / ".local" / "share" / "misay"
     base.mkdir(parents=True, exist_ok=True)
@@ -159,17 +161,53 @@ def get_icon_path() -> Optional[Path]:
     return cached if cached.exists() else None
 
 
+def get_png_icon_path() -> Optional[Path]:
+    p = resource_path("resources", "misay.png")
+    if p.exists():
+        return p
+    cached = get_data_dir() / "misay.png"
+    if not cached.exists():
+        try:
+            from misay.icon_assets import save_png
+
+            save_png(cached)
+        except Exception:
+            return None
+    return cached if cached.exists() else None
+
+
+def get_icns_icon_path() -> Optional[Path]:
+    p = resource_path("resources", "misay.icns")
+    if p.exists():
+        return p
+    cached = get_data_dir() / "misay.icns"
+    if not cached.exists():
+        try:
+            from misay.icon_assets import save_icns
+
+            save_icns(cached)
+        except Exception:
+            return None
+    return cached if cached.exists() else None
+
+
 def migrate_legacy_data_dir() -> list[str]:
-    """One-time copy of legacy C:\\misay user state into %LOCALAPPDATA%\\Misay."""
+    """One-time copy of legacy user state into the platform data dir."""
     migrated: list[str] = []
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        legacy_dir = LEGACY_DIR
+    elif sys.platform == "darwin":
+        legacy_dir = Path.home() / ".local" / "share" / "misay"
+    else:
         return migrated
     data_dir = get_data_dir()
-    if data_dir.resolve() == LEGACY_DIR.resolve():
+    if data_dir.resolve() == legacy_dir.resolve():
+        return migrated
+    if not legacy_dir.is_dir():
         return migrated
 
     for fname in ("bonds.json", "audio_defaults_backup.json", "config.json"):
-        src = LEGACY_DIR / fname
+        src = legacy_dir / fname
         dst = data_dir / fname
         if src.exists() and not dst.exists():
             try:

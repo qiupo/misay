@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -54,6 +57,60 @@ def save_ico(out_path: Path) -> Path:
     base = draw_icon(512)
     try:
         base.save(tmp_path, format="ICO", sizes=ICON_SIZES)
+        os.replace(tmp_path, out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return out_path
+
+
+def save_png(out_path: Path, size: int = 512) -> Path:
+    """Render Misay's PNG app icon atomically to out_path."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    base = draw_icon(size)
+    try:
+        base.save(tmp_path, format="PNG")
+        os.replace(tmp_path, out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return out_path
+
+
+def save_icns(out_path: Path) -> Path:
+    """Render Misay's macOS ICNS app icon atomically to out_path."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    base = draw_icon(1024)
+    try:
+        try:
+            base.save(tmp_path, format="ICNS")
+            os.replace(tmp_path, out_path)
+            return out_path
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            if sys.platform != "darwin" or not shutil.which("iconutil"):
+                raise
+        with tempfile.TemporaryDirectory() as td:
+            iconset = Path(td) / "misay.iconset"
+            iconset.mkdir(parents=True, exist_ok=True)
+            for s in (16, 32, 128, 256, 512):
+                img_s = base.resize((s, s), Image.LANCZOS)
+                img_s.save(iconset / f"icon_{s}x{s}.png", format="PNG")
+                img_2x = base.resize((s * 2, s * 2), Image.LANCZOS)
+                img_2x.save(iconset / f"icon_{s}x{s}@2x.png", format="PNG")
+            from misay.proc_utils import run_hidden
+
+            res = run_hidden(
+                ["iconutil", "-c", "icns", str(iconset), "-o", str(tmp_path)],
+                capture_output=True,
+                timeout=30,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"iconutil failed: exit={res.returncode}")
         os.replace(tmp_path, out_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)

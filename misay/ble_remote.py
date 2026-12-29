@@ -5,6 +5,7 @@ from __future__ import annotations
 from misay import ensure_libusb_dll
 
 import asyncio
+import json
 import logging
 import sys
 import threading
@@ -337,8 +338,59 @@ class BleRemoteBridge:
                         except Exception:
                             pass
 
+    def _sanitize_usb_bond_and_target(self) -> None:
+        """Clear CoreBluetooth UUID target addresses and non-Bumble bond markers before USB-HCI use."""
+        addr = (self.config.target_address or "").strip()
+        if "-" in addr:
+            self.logger.info("Clearing non-MAC CoreBluetooth target_address %r", addr)
+            self.config.target_address = ""
+            try:
+                save_config(self.config)
+            except Exception:
+                pass
+        bond_p = Path(self.config.bond_store_path)
+        if bond_p.is_file():
+            try:
+                raw = json.loads(bond_p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("transport") == "corebluetooth":
+                    bond_p.unlink(missing_ok=True)
+                    self.logger.info("Removed stale CoreBluetooth marker %s", bond_p)
+            except Exception:
+                pass
+
+    async def _try_auto_adopt_macos_usb_dongle(self) -> bool:
+        """Automatically switch to a newly plugged-in external USB BT dongle on macOS."""
+        if sys.platform != "darwin":
+            return False
+        try:
+            dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
+        except Exception:
+            return False
+        usb_devs = [
+            d
+            for d in dongles
+            if d.get("is_winusb") and str(d.get("moniker", "")).startswith("usb:")
+        ]
+        if not usb_devs:
+            return False
+        chosen = usb_devs[0]
+        self.config.usb_moniker = str(chosen["moniker"])
+        self.config.dongle_instance_id = str(chosen.get("instance_id") or "")
+        self._sanitize_usb_bond_and_target()
+        try:
+            save_config(self.config)
+        except Exception:
+            pass
+        self.logger.info(
+            "Auto-adopted plugged-in macOS USB Bluetooth dongle: %s (%s)",
+            self.config.usb_moniker,
+            self.config.dongle_instance_id,
+        )
+        return True
+
     async def _open_usb_hci(self):
         ensure_libusb_dll()
+        self._sanitize_usb_bond_and_target()
 
         async def _try_open(target_moniker: str):
             candidates = [target_moniker]
@@ -359,8 +411,16 @@ class BleRemoteBridge:
         moniker = (self.config.usb_moniker or "").strip()
         if not moniker:
             dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
-            winusb_devs = [d for d in dongles if d.get("is_winusb") and d.get("moniker")]
+            winusb_devs = [
+                d
+                for d in dongles
+                if d.get("is_winusb") and str(d.get("moniker", "")).startswith("usb:")
+            ]
             if not winusb_devs:
+                if sys.platform == "darwin":
+                    raise _NoWinUsbDongleError(
+                        "尚未检测到外置 USB 蓝牙棒，也未启用内置蓝牙模式；请在「安装向导」第 2 步选择蓝牙适配器"
+                    )
                 raise _NoWinUsbDongleError("尚未接管任何 WinUSB 蓝牙适配器，请先在「安装向导」中选择蓝牙棒并点击接管")
             chosen = winusb_devs[0]
             moniker = chosen["moniker"]
@@ -378,7 +438,11 @@ class BleRemoteBridge:
 
         dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
         cfg_vid, cfg_pid = self._parse_moniker_vid_pid(moniker)
-        winusb_devs = [d for d in dongles if d.get("is_winusb") and d.get("moniker")]
+        winusb_devs = [
+            d
+            for d in dongles
+            if d.get("is_winusb") and str(d.get("moniker", "")).startswith("usb:")
+        ]
         if winusb_devs:
             chosen = next(
                 (
@@ -441,6 +505,8 @@ class BleRemoteBridge:
         raise RuntimeError(f"Failed to open USB HCI transport: {last_err}")
 
     def _restart_dongle(self) -> None:
+        if sys.platform != "win32":
+            return
         inst = self.config.dongle_instance_id
         if not inst:
             return
@@ -489,7 +555,11 @@ class BleRemoteBridge:
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def run_forever(self, max_runtime_sec: Optional[float] = None) -> None:
-        if _BUMBLE_IMPORT_ERROR is not None:
+        use_cb = (
+            sys.platform == "darwin"
+            and (self.config.usb_moniker or "").strip().lower() == "corebluetooth:builtin"
+        )
+        if _BUMBLE_IMPORT_ERROR is not None and not use_cb:
             raise RuntimeError("bumble is required to run BleRemoteBridge") from _BUMBLE_IMPORT_ERROR
         ensure_libusb_dll()
         self._loop = asyncio.get_running_loop()
@@ -518,6 +588,53 @@ class BleRemoteBridge:
                 await self._wait_wake_or_stop(0.5)
                 continue
             self._driver_paused_sync.clear()
+            if (
+                sys.platform == "darwin"
+                and (self.config.usb_moniker or "").strip().lower() == "corebluetooth:builtin"
+            ):
+                from misay.mac_ble_corebluetooth import (
+                    CoreBluetoothHidBlockedError,
+                    run_corebluetooth_session,
+                )
+
+                self._transport_reset_event.clear()
+                self._reconnect_event.clear()
+                try:
+                    await run_corebluetooth_session(self, deadline)
+                    backoff_s = 2.0
+                except asyncio.CancelledError:
+                    break
+                except CoreBluetoothHidBlockedError as exc:
+                    self.logger.warning("CoreBluetooth blocked 0x1812: %s", exc)
+                    self._sanitize_usb_bond_and_target()
+                    self._set_state(status="error", battery_pct=None, last_error=str(exc))
+                    self._reconnect_event.clear()
+                    self._transport_reset_event.clear()
+                    while (
+                        not self._stop_event.is_set()
+                        and not self._driver_pause_requested
+                        and not self._reconnect_event.is_set()
+                        and not self._transport_reset_event.is_set()
+                        and (self.config.usb_moniker or "").strip().lower() == "corebluetooth:builtin"
+                    ):
+                        if deadline and time.monotonic() >= deadline:
+                            break
+                        if await self._try_auto_adopt_macos_usb_dongle():
+                            break
+                        if self._wake_event is not None:
+                            self._wake_event.clear()
+                        await self._wait_wake_or_stop(2.0)
+                except Exception as exc:
+                    err_text = self._format_session_error(exc)
+                    self.logger.warning("CoreBluetooth session error: %r", exc)
+                    self._set_state(status="error", battery_pct=None, last_error=err_text)
+                    if self._wake_event is not None:
+                        self._wake_event.clear()
+                    await self._wait_wake_or_stop(backoff_s)
+                    backoff_s = min(10.0, backoff_s * 1.6)
+                finally:
+                    self.input_injector.release_all_held()
+                continue
             transport = None
             host_flush_cleanup = None
             try:
@@ -624,7 +741,8 @@ class BleRemoteBridge:
                 if self._wake_event is not None and not self._stop_event.is_set() and not self._driver_pause_requested:
                     self._wake_event.clear()
                 if not self._stop_event.is_set() and not self._driver_pause_requested:
-                    await self._wait_wake_or_stop(15.0)
+                    wait_s = 2.0 if sys.platform == "darwin" else 15.0
+                    await self._wait_wake_or_stop(wait_s)
             except _TransportLostError as exc:
                 self.logger.warning("USB-HCI transport lost (%s); reopening controller...", exc)
                 self._set_state(

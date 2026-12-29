@@ -9,6 +9,7 @@ Design guarantees:
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -24,7 +25,7 @@ else:
 
 from misay.audio_bridge import VirtualMicBridge
 from misay.ble_remote import BleRemoteBridge, RemoteState
-from misay.config import MIC_MODES, VOICE_PRESETS, MisayConfig, save_config
+from misay.config import MIC_MODES, MisayConfig, get_platform_voice_presets, save_config
 
 
 def _make_tray_icon(status: str) -> Image.Image:
@@ -238,7 +239,7 @@ class MisayTrayApp:
                 checked=(lambda k: lambda _item: self.config.voice_preset == k)(key),
                 radio=True,
             )
-            for key, meta in VOICE_PRESETS.items()
+            for key, meta in get_platform_voice_presets().items()
         ]
         return pystray.Menu(
             pystray.MenuItem("打开 Misay 控制面板", self._handle_open_panel, default=True),
@@ -277,6 +278,13 @@ class MisayTrayApp:
         self._schedule_menu_refresh(0.3)
 
     def run(self, ble_thread: threading.Thread, on_ready: Optional[Callable[[], None]] = None) -> None:
+        if sys.platform == "darwin":
+            try:
+                import AppKit  # type: ignore[import-not-found]
+
+                AppKit.NSApplication.sharedApplication().setActivationPolicy_(1)
+            except Exception as exc:
+                self.logger.debug("macOS accessory activation policy skipped: %r", exc)
         ble_thread.start()
 
         def _setup(icon):

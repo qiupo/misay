@@ -64,6 +64,7 @@ Misay 通过 WinUSB 独占接管一个蓝牙 USB 接口，使用 [Google Bumble]
   - **常驻窗口列表 `Ctrl+Alt+Tab`**：Windows 原生常驻切换列表，方向键选择后按 OK 确认。
   - **任务视图 `Win+Tab`**：全屏查看所有窗口与虚拟桌面。
   - **单次 `Alt+Tab`**：单次切换回上一个窗口。
+- **窗口切换后自动聚焦与按窗口规则**：支持切换窗口后自动激活并聚焦目标输入框（`auto_input`），抖音/B站/快手/小红书/YouTube/播放器等默认仅激活窗口保留上下键刷视频（`window_only`），用户可按进程名/标题自定义规则或绑定 `focus:toggle`/`focus:input`/`focus:blur` 一键切换评论输入与刷视频。
 
 ### 4. 独立原生窗口、安装向导、托盘与安全限制
 
@@ -208,6 +209,32 @@ python -m venv .venv
 # 构建独立 exe 与 Misay-Setup-1.0.0.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
+
+### macOS / Mac mini 支持（实验性完整移植）
+
+环境要求：macOS Apple Silicon / Intel + Python 3.13 + `libusb`（`brew install libusb`）
+
+```bash
+python3.13 -m venv .venv
+./.venv/bin/pip install -r requirements.txt
+
+# 启动控制面板与菜单栏常驻
+./.venv/bin/python -m misay --tray
+
+# 运行硬件诊断报告
+./.venv/bin/python -m misay --diagnose
+
+# 构建独立 Misay.app（自动生成 ICNS 并 ad-hoc 签名）
+./.venv/bin/python packaging/build_macos.py
+```
+
+- **虚拟麦克风**：使用 Apple 公证的 **BlackHole 2ch**，通过 `CoreAudio` API 自动保护原有扬声器外放（如 `Mac mini扬声器`），并将 `BlackHole 2ch` 设为默认输入设备。
+- **蓝牙连接**：
+  - **推荐（T1）**：插入独立 Realtek USB 蓝牙棒（如 `RTL8851BU` / `RTL8761BU`），macOS 下直接通过 `libusb` + `Google Bumble` 免驱直通，**无需 `sudo`、不替换系统驱动，不影响 Mac 原有蓝牙键鼠/耳机**。纯 Type-C 接口的 Mac（如 Mac mini M4 / MacBook）需通过 USB-C 转 USB-A 转接头或扩展坞接入；当前尚未在无 USB-A 口的 M4 Mac mini 上完成外置蓝牙棒实机语音联调，欢迎有条件的开发者测试反馈。
+  - **免蓝牙棒模式**：支持切换到 Mac 内置蓝牙（`CoreBluetooth` / `bleak`），适用于通用 GATT/ATVV 遥控器；若小米 4S 的 `0x1812` 私有语音通道被系统 `BTLEServer` 拦截，控制面板会给出清晰提示并在插入 USB 蓝牙棒后自动切换。
+- **已验证项（Mac mini / macOS 26.2）**：BlackHole 2ch 安装与 CoreAudio 默认外放保护（`Mac mini扬声器` 未被劫持）、原生 `WKWebView` 控制面板与菜单栏常驻、辅助功能权限引导与 `CGEvent` / `AXUIElement` 按键聚焦实现、`Misay.app` PyInstaller 打包与 ad-hoc 签名、113 项离线单元测试。
+- **按键注入与输入法**：通过 `CGEventPost` 支持微信输入法（`Fn` 按住 / `Fn+Space` 点按开关）、macOS 系统听写（双击 `Fn`）、`⌘+Tab` 智能连按切换及窗口自动聚焦（需在「系统设置 → 隐私与安全性 → 辅助功能」授权）。
+- **配置与插件目录**：`~/Library/Application Support/Misay/`（开机自启写入 `~/Library/LaunchAgents/com.misay.remotebridge.plist`）。
 
 ## 目录结构
 

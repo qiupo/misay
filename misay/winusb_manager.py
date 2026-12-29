@@ -9,6 +9,8 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import platform
+import plistlib
 import re
 import sys
 import time
@@ -347,8 +349,237 @@ def _is_safe_bt_candidate(instance_id: str, dev_class: str, name: str, svc: str,
     return is_bt_or_winusb
 
 
+_MAC_EXCLUDED_NAME_TOKENS = (
+    "wi-fi",
+    "wifi",
+    "wlan",
+    "802.11",
+    "wireless lan",
+    "ethernet",
+    "gigabit",
+    "mass storage",
+    "rtl9210",
+    "hub",
+)
+_MAC_EXCLUDED_DEV_CLASSES = {1, 2, 3, 7, 8, 9, 10, 14}
+MAC_COREBLUETOOTH_INSTANCE_ID = r"MACOS\COREBLUETOOTH\BUILTIN"
+MAC_COREBLUETOOTH_MONIKER = "corebluetooth:builtin"
+
+
+def _int_prop(node: Dict, key: str, default: int = -1) -> int:
+    val = node.get(key)
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _collect_macos_usb_ifaces(node: Dict) -> List[Tuple[int, int, int, int]]:
+    out: List[Tuple[int, int, int, int]] = []
+    cls_name = str(node.get("IOObjectClass") or node.get("IORegistryEntryName") or "")
+    if cls_name == "IOUSBHostInterface" or "bInterfaceClass" in node:
+        out.append(
+            (
+                _int_prop(node, "bInterfaceClass"),
+                _int_prop(node, "bInterfaceSubClass"),
+                _int_prop(node, "bInterfaceProtocol"),
+                _int_prop(node, "bInterfaceNumber"),
+            )
+        )
+    for child in node.get("IORegistryEntryChildren") or []:
+        if isinstance(child, dict):
+            child_cls = str(child.get("IOObjectClass") or "")
+            if child_cls == "IOUSBHostDevice":
+                continue
+            out.extend(_collect_macos_usb_ifaces(child))
+    return out
+
+
+def _parse_macos_ioreg_usb_bt_dongles(plist_bytes: bytes) -> List[Dict]:
+    """Parse `ioreg -r -c IOUSBHostDevice -a` plist output into safe Bluetooth USB dongle dicts."""
+    if not plist_bytes:
+        return []
+    try:
+        root = plistlib.loads(plist_bytes)
+    except Exception:
+        return []
+    nodes: List[Dict] = []
+
+    def _walk(obj) -> None:
+        if isinstance(obj, list):
+            for item in obj:
+                _walk(item)
+            return
+        if not isinstance(obj, dict):
+            return
+        is_usb_dev = (
+            str(obj.get("IOObjectClass") or "") == "IOUSBHostDevice"
+            or ("idVendor" in obj and "idProduct" in obj and "bInterfaceClass" not in obj)
+        )
+        if is_usb_dev:
+            nodes.append(obj)
+        for child in obj.get("IORegistryEntryChildren") or []:
+            _walk(child)
+
+    _walk(root)
+
+    seen_keys = set()
+    out: List[Dict] = []
+    for node in nodes:
+        vid_i = _int_prop(node, "idVendor")
+        pid_i = _int_prop(node, "idProduct")
+        if vid_i <= 0 or pid_i <= 0:
+            continue
+        vid = f"{vid_i:04x}"
+        pid = f"{pid_i:04x}"
+        vu, pu = vid.upper(), pid.upper()
+        loc_i = _int_prop(node, "locationID", 0)
+        loc_hex = f"{loc_i:08X}" if loc_i > 0 else "00000000"
+        dedup_key = (vu, pu, loc_hex)
+        if dedup_key in seen_keys:
+            continue
+
+        prod_name = str(node.get("kUSBProductString") or node.get("USB Product Name") or "").strip()
+        vend_name = str(node.get("kUSBVendorString") or node.get("USB Vendor Name") or "").strip()
+        display_name = " ".join(p for p in (vend_name, prod_name) if p and p.lower() not in prod_name.lower()) if prod_name else (vend_name or f"USB {vu}:{pu}")
+        name_l = display_name.lower()
+
+        dev_cls = _int_prop(node, "bDeviceClass")
+        dev_sub = _int_prop(node, "bDeviceSubClass")
+        dev_proto = _int_prop(node, "bDeviceProtocol")
+        ifaces = _collect_macos_usb_ifaces(node)
+
+        has_bt_hci_dev = (dev_cls, dev_sub, dev_proto) == (0xE0, 0x01, 0x01)
+        has_bt_hci_iface = any((c, s, p) == (0xE0, 0x01, 0x01) for c, s, p, _n in ifaces)
+        is_known_bt = (
+            (vu, pu) in _RECOMMENDED_VID_PIDS
+            or (vu == "8087" and pu in _INTEL_MODELS)
+            or (vu, pu) == ("0A12", "0001")
+        )
+
+        # Hard safety guard: never return hubs, mass storage, Ethernet, or non-BT Wi-Fi devices.
+        if any(tok in name_l for tok in _MAC_EXCLUDED_NAME_TOKENS) and not has_bt_hci_iface and not is_known_bt:
+            continue
+        if any(tok in name_l for tok in ("mass storage", "rtl9210", "hub", "ethernet", "gigabit")):
+            continue
+        if dev_cls in _MAC_EXCLUDED_DEV_CLASSES and not has_bt_hci_iface:
+            continue
+        if ifaces and not has_bt_hci_iface and not has_bt_hci_dev and not is_known_bt:
+            continue
+        if not (has_bt_hci_dev or has_bt_hci_iface or is_known_bt):
+            continue
+
+        seen_keys.add(dedup_key)
+        inst_id = rf"MACUSB\VID_{vu}&PID_{pu}\{loc_hex}"
+        meta = _classify_bt_adapter(vid, pid, display_name, removable=True, status="OK")
+        out.append(
+            {
+                "instance_id": inst_id,
+                "vid": vid,
+                "pid": pid,
+                "moniker": f"usb:{vid}:{pid}",
+                "name": display_name,
+                "dev_class": "Bluetooth",
+                "status": "OK",
+                "inf": "libusb",
+                "service": "libusb (免驱直通)",
+                "is_winusb": True,
+                "open_rw_ok": True,
+                "removable": True,
+                **meta,
+            }
+        )
+    return out
+
+
+def _read_active_usb_moniker() -> str:
+    try:
+        from misay.paths import get_config_path
+
+        cfg_p = get_config_path()
+        if cfg_p.is_file():
+            raw = json.loads(cfg_p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return str(raw.get("usb_moniker") or "").strip().lower()
+    except Exception:
+        pass
+    return ""
+
+
+def _list_macos_bluetooth_dongles() -> List[Dict]:
+    dongles: List[Dict] = []
+    try:
+        res = run_hidden(
+            ["/usr/sbin/ioreg", "-r", "-c", "IOUSBHostDevice", "-a"],
+            capture_output=True,
+            timeout=10,
+        )
+        if res.returncode == 0 and res.stdout:
+            dongles = _parse_macos_ioreg_usb_bt_dongles(res.stdout)
+    except Exception:
+        dongles = []
+
+    if dongles:
+        try:
+            from misay import ensure_libusb_dll
+            import usb1
+
+            ensure_libusb_dll()
+            with usb1.USBContext() as ctx:
+                present = {
+                    (f"{d.getVendorID():04x}", f"{d.getProductID():04x}")
+                    for d in ctx.getDeviceList(skip_on_error=True)
+                }
+            for item in dongles:
+                item["open_rw_ok"] = (item["vid"].lower(), item["pid"].lower()) in present
+        except Exception:
+            pass
+
+    active_moniker = _read_active_usb_moniker()
+    builtin_entry = {
+        "instance_id": MAC_COREBLUETOOTH_INSTANCE_ID,
+        "vid": "004c",
+        "pid": "builtin",
+        "moniker": MAC_COREBLUETOOTH_MONIKER,
+        "name": "Mac 内置蓝牙 (CoreBluetooth · 仅限非 0x1812 遥控器)",
+        "dev_class": "Bluetooth",
+        "status": "OK",
+        "inf": "CoreBluetooth",
+        "service": "CoreBluetooth",
+        "is_winusb": active_moniker == MAC_COREBLUETOOTH_MONIKER,
+        "open_rw_ok": True,
+        "removable": False,
+        "is_recommended": False,
+        "chip_hint": "Apple 内置蓝牙（小米 4S 0x1812 语音被系统拦截）",
+        "is_builtin_likely": True,
+        "support_tier": "not_recommended",
+        "caution_reason": (
+            "实测 macOS 系统 bluetoothd / BTLEServer 与 Windows 一样硬性拦截了 0x1812 私有语音通道。"
+            "小米 4S (2717:32B8) 请直接插入独立 USB 蓝牙棒（如绿联 RTL8851BU / TP-Link UB500 RTL8761BU，"
+            "纯 Type-C 接口的 Mac mini / MacBook 可通过 USB-C 转接头或扩展坞插入，"
+            "免驱即插即用，不影响本机蓝牙键鼠耳机）。"
+        ),
+        "is_disabled": False,
+    }
+    dongles.append(builtin_entry)
+    tier_rank = {"recommended": 0, "compatible": 1, "caution": 2, "not_recommended": 3}
+    dongles.sort(
+        key=lambda d: (
+            not d["is_winusb"],
+            tier_rank.get(d.get("support_tier", "compatible"), 2),
+            bool(d.get("is_builtin_likely")),
+            d["name"],
+        )
+    )
+    return dongles
+
+
 def list_bluetooth_usb_dongles() -> List[Dict]:
-    """Return safe candidate USB Bluetooth dongles (never includes Wi-Fi/Ethernet)."""
+    """Return safe candidate Bluetooth adapters (Windows WinUSB / macOS libusb + CoreBluetooth)."""
+    if sys.platform == "darwin":
+        return _list_macos_bluetooth_dongles()
     if sys.platform != "win32":
         return []
 
@@ -501,14 +732,58 @@ def _check_webview2_installed() -> bool:
 
 
 def inspect_system_environment() -> Dict:
-    """Detect Windows 10/11, desktop vs laptop, admin/privacy status, and non-USB BT adapters."""
+    """Detect OS version, desktop vs laptop, admin/privacy/accessibility status, and BT adapters."""
+    if sys.platform == "darwin":
+        import grp
+        from misay import ui_window
+        from misay.mac_platform import is_accessibility_trusted
+
+        ver = platform.mac_ver()[0] or "macOS"
+        arch = platform.machine() or "arm64"
+        build_str = ""
+        model_name = "Mac"
+        try:
+            r_b = run_hidden(["/usr/bin/sw_vers", "-buildVersion"], capture_output=True, text=True, timeout=5)
+            if r_b.returncode == 0:
+                build_str = (r_b.stdout or "").strip()
+        except Exception:
+            pass
+        try:
+            r_m = run_hidden(["/usr/sbin/sysctl", "-n", "hw.model"], capture_output=True, text=True, timeout=5)
+            if r_m.returncode == 0 and (r_m.stdout or "").strip():
+                model_name = r_m.stdout.strip()
+        except Exception:
+            pass
+        is_admin = False
+        try:
+            admin_gid = grp.getgrnam("admin").gr_gid
+            is_admin = admin_gid in set(os.getgroups()) or os.geteuid() == 0
+        except Exception:
+            pass
+        return {
+            "platform": "darwin",
+            "os_name": f"macOS {ver}",
+            "os_build": build_str,
+            "os_caption": f"macOS {ver} ({arch})",
+            "model_name": model_name,
+            "form_factor": "laptop" if "macbook" in model_name.lower() else "desktop",
+            "is_admin": is_admin,
+            "accessibility_trusted": is_accessibility_trusted(False),
+            "webview2_installed": ui_window.can_use_native_ui(),
+            "mic_privacy_ok": True,
+            "non_usb_bluetooth": [],
+            "paired_bt_devices_count": 0,
+        }
+
     if sys.platform != "win32":
         return {
+            "platform": sys.platform,
             "os_name": sys.platform,
             "os_build": 0,
             "os_caption": sys.platform,
             "form_factor": "desktop",
             "is_admin": False,
+            "accessibility_trusted": True,
             "webview2_installed": False,
             "mic_privacy_ok": True,
             "non_usb_bluetooth": [],
@@ -646,9 +921,38 @@ def _validate_target_instance(instance_id: str) -> Dict:
 
 
 def takeover_dongle(instance_id: str, progress_cb=None) -> Dict:
-    """Bind strictly the validated Bluetooth USB interface to Microsoft inbox WinUSB."""
+    """Bind strictly the validated Bluetooth USB interface (WinUSB on Windows; select on macOS)."""
+    if sys.platform == "darwin":
+        def log(msg: str):
+            if progress_cb:
+                progress_cb(msg)
+
+        target = _validate_target_instance(instance_id)
+        if str(target.get("vid") or "").upper() == "0BDA" and str(target.get("moniker") or "").startswith("usb:"):
+            try:
+                from misay.paths import get_firmware_cache_dir
+                from misay.rtk_v2_firmware import ensure_rtk_firmware_files
+
+                fw_res = ensure_rtk_firmware_files(
+                    get_firmware_cache_dir(),
+                    vid=target["vid"],
+                    pid=target["pid"],
+                    progress_cb=log,
+                    allow_download=True,
+                )
+                if not fw_res.get("ok"):
+                    log(f"固件提示：{fw_res.get('error') or '可在控制面板手动导入固件'}")
+            except Exception:
+                pass
+        log(f"已启用蓝牙适配器：{target['name']}")
+        return {
+            "ok": True,
+            "instance_id": target["instance_id"],
+            "moniker": target["moniker"],
+            "dongles": list_bluetooth_usb_dongles(),
+        }
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅支持 Windows"}
+        return {"ok": False, "error": "仅支持 Windows 和 macOS"}
 
     def log(msg: str):
         if progress_cb:
@@ -770,8 +1074,17 @@ def takeover_dongle(instance_id: str, progress_cb=None) -> Dict:
 
 def restore_dongle(instance_id: str, progress_cb=None) -> Dict:
     """Restore the validated USB interface back to its OEM/inbox Bluetooth driver."""
+    if sys.platform == "darwin":
+        if progress_cb:
+            progress_cb("macOS 无需替换系统驱动，已取消当前适配器选择。")
+        return {
+            "ok": True,
+            "instance_id": instance_id,
+            "restored_driver": "macOS 默认状态",
+            "dongles": list_bluetooth_usb_dongles(),
+        }
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅支持 Windows"}
+        return {"ok": False, "error": "仅支持 Windows 和 macOS"}
 
     def log(msg: str):
         if progress_cb:
