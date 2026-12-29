@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import plistlib
+import sys
 import tempfile
 import unittest
 import urllib.request
@@ -51,6 +52,7 @@ class TestMacosRedactionAndLocks(unittest.TestCase):
         self.assertEqual(redacted_mac, "/Users/<USER>/Library/Application Support/Misay/misay.log")
         self.assertEqual(redact_text(redacted_mac), redacted_mac)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX fcntl.flock is unavailable on Windows")
     def test_posix_file_lock_exclusion_and_release(self):
         with tempfile.TemporaryDirectory() as td:
             lock_p = Path(td) / "misay.lock"
@@ -302,43 +304,65 @@ class TestMacosWebEndpoints(unittest.TestCase):
             clear_bond_and_reconnect=lambda: None,
             apply_mic_mode=lambda: None,
         )
-        srv = ControlPanelServer(
-            config=cfg,
-            audio_bridge=None,
-            ble_bridge=fake_ble,
-            input_injector=InputInjector(),
-            get_autostart=lambda: False,
-            set_autostart=lambda v: v,
-        )
-        srv.start()
-        try:
-            base = f"http://127.0.0.1:{srv.port}"
-
-            def call(path, method="GET", payload=None):
-                headers = {"X-Misay-Token": srv.token}
-                data = None
-                if payload is not None:
-                    data = json.dumps(payload).encode("utf-8")
-                    headers["Content-Type"] = "application/json"
-                req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-
+        with tempfile.TemporaryDirectory() as td:
+            runtime_p = Path(td) / "runtime.json"
             with (
-                mock.patch("misay.web_server.sys.platform", "darwin"),
-                mock.patch("misay.mac_platform.is_accessibility_trusted", return_value=False) as m_ax,
-                mock.patch("misay.mac_platform.open_macos_privacy_settings", return_value=True) as m_open,
+                mock.patch("misay.web_server.get_runtime_path", return_value=runtime_p),
+                mock.patch("misay.web_server.ui_window.close_existing_ui_window"),
             ):
-                res = call("/api/actions/open-accessibility", "POST", {})
-                self.assertTrue(res["ok"])
-                self.assertFalse(res["accessibility_trusted"])
-                m_ax.assert_called_once_with(prompt=True)
-                m_open.assert_called_once_with("Privacy_Accessibility")
+                srv = ControlPanelServer(
+                    config=cfg,
+                    audio_bridge=None,
+                    ble_bridge=fake_ble,
+                    input_injector=InputInjector(),
+                    get_autostart=lambda: False,
+                    set_autostart=lambda v: v,
+                )
+                srv.start()
+                try:
+                    base = f"http://127.0.0.1:{srv.port}"
 
-                st = call("/api/state")
-                self.assertEqual(st["platform"], "darwin")
-        finally:
-            srv.stop()
+                    def call(path, method="GET", payload=None):
+                        headers = {"X-Misay-Token": srv.token}
+                        data = None
+                        if payload is not None:
+                            data = json.dumps(payload).encode("utf-8")
+                            headers["Content-Type"] = "application/json"
+                        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    with (
+                        mock.patch("misay.web_server.sys.platform", "darwin"),
+                        mock.patch(
+                            "misay.web_server.vbcable_manager.get_vbcable_status",
+                            return_value={"installed": False},
+                        ),
+                        mock.patch(
+                            "misay.web_server.winusb_manager.list_bluetooth_usb_dongles",
+                            return_value=[],
+                        ),
+                        mock.patch(
+                            "misay.web_server.winusb_manager.inspect_system_environment",
+                            return_value={"os": "macOS", "ok": True},
+                        ),
+                        mock.patch(
+                            "misay.web_server.get_firmware_cache_status",
+                            return_value={"cached": False},
+                        ),
+                        mock.patch("misay.mac_platform.is_accessibility_trusted", return_value=False) as m_ax,
+                        mock.patch("misay.mac_platform.open_macos_privacy_settings", return_value=True) as m_open,
+                    ):
+                        res = call("/api/actions/open-accessibility", "POST", {})
+                        self.assertTrue(res["ok"])
+                        self.assertFalse(res["accessibility_trusted"])
+                        m_ax.assert_called_once_with(prompt=True)
+                        m_open.assert_called_once_with("Privacy_Accessibility")
+
+                        st = call("/api/state")
+                        self.assertEqual(st["platform"], "darwin")
+                finally:
+                    srv.stop()
 
 
 class TestMacosCoreBluetoothSanitizeAndLatching(unittest.TestCase):
