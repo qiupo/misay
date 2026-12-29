@@ -19,12 +19,19 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from misay import REPO_URL, __version__, audio_policy, ui_window, vbcable_manager, winusb_manager
+from misay.acoustic_gestures import (
+    ACOUSTIC_GESTURE_META,
+    GESTURE_IDS,
+    AcousticGestureEngine,
+    LocalMicGestureTester,
+)
 from misay.config import (
     DEFAULT_BUTTON_MAPPINGS,
     MIC_MODES,
     VOICE_PRESETS,
     MisayConfig,
     get_platform_voice_presets,
+    sanitize_acoustic_gestures,
     sanitize_focus_rules,
     save_config,
 )
@@ -132,6 +139,7 @@ class ControlPanelServer:
         set_autostart: Callable[[bool], bool],
         on_config_changed: Optional[Callable[[], None]] = None,
         on_audio_bridge_updated: Optional[Callable[[Any], None]] = None,
+        acoustic_engine: Optional[AcousticGestureEngine] = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         self.config = config
@@ -143,6 +151,23 @@ class ControlPanelServer:
         self._on_config_changed = on_config_changed
         self._on_audio_bridge_updated = on_audio_bridge_updated
         self.logger = logger or logging.getLogger("misay.web")
+        self._owns_acoustic_engine = acoustic_engine is None
+        self.acoustic_engine: AcousticGestureEngine = (
+            acoustic_engine
+            if acoustic_engine is not None
+            else AcousticGestureEngine(
+                config=config.acoustic_gestures,
+                input_injector=input_injector,
+                logger=self.logger,
+            )
+        )
+        self.acoustic_engine.on_event = lambda ev: self.broadcast("acoustic_gesture", ev)
+        self.acoustic_engine.on_telemetry = self._broadcast_acoustic_telemetry
+        self.local_mic_tester = LocalMicGestureTester(
+            self.acoustic_engine,
+            logger=self.logger,
+            on_stopped=self.broadcast_state,
+        )
 
         self.token = secrets.token_urlsafe(16)
         self._ui_dir = resource_path("misay", "web_ui")
@@ -173,6 +198,9 @@ class ControlPanelServer:
 
     def stop(self) -> None:
         self._stop_evt.set()
+        self.local_mic_tester.stop()
+        if self._owns_acoustic_engine:
+            self.acoustic_engine.stop()
         ui_window.close_existing_ui_window()
         with self._sse_lock:
             for q in list(self._sse_clients):
@@ -225,6 +253,12 @@ class ControlPanelServer:
 
     def broadcast_raw_key(self, token: str, pressed: bool, raw_hex: str = "") -> None:
         self.broadcast("raw_key", {"token": token, "pressed": pressed, "raw": raw_hex, "ts": time.time()})
+
+    def _broadcast_acoustic_telemetry(self, metrics: Dict[str, Any]) -> None:
+        with self._sse_lock:
+            has_clients = bool(self._sse_clients)
+        if has_clients:
+            self.broadcast("acoustic_telemetry", metrics)
 
     def _vu_loop(self) -> None:
         last_sent = -1.0
@@ -286,10 +320,12 @@ class ControlPanelServer:
                 "enable_key_mapping": self.config.enable_key_mapping,
                 "auto_focus_after_switch": self.config.auto_focus_after_switch,
                 "focus_rules": self.config.focus_rules,
+                "acoustic_gestures": self.config.acoustic_gestures,
                 "log_raw_keys": self.config.log_raw_keys,
                 "setup_completed": self.config.setup_completed,
                 "button_mappings": self.config.button_mappings,
             },
+            "acoustic_gesture_state": self.acoustic_engine.get_state_snapshot(),
             "button_hold_behaviors": describe_button_mappings_behavior(self.config.button_mappings),
             "active_preset": self.config.get_active_voice_preset(),
         }
@@ -345,6 +381,7 @@ class ControlPanelServer:
         data["presets"] = get_platform_voice_presets()
         data["repo_url"] = REPO_URL
         data["mic_modes"] = MIC_MODES
+        data["acoustic_gesture_meta"] = ACOUSTIC_GESTURE_META
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
         data["plugins"] = describe_plugins()
         data["vbcable"] = self._cached_vbcable
@@ -508,6 +545,10 @@ class ControlPanelServer:
                     self._send_json(200, {"windows": wins})
                     return
 
+                if path == "/api/acoustic-gestures/debug":
+                    self._send_json(200, srv.acoustic_engine.get_debug_snapshot())
+                    return
+
                 if path == "/api/diagnostics":
                     from misay.diagnostics import collect_diagnostics, format_ai_diagnostic_markdown
 
@@ -606,6 +647,7 @@ class ControlPanelServer:
 
                 if path == "/api/config":
                     mic_mode_changed = False
+                    acoustic_changed = False
                     if "mic_mode" in body:
                         mode = str(body["mic_mode"]).strip()
                         if mode not in MIC_MODES:
@@ -638,6 +680,21 @@ class ControlPanelServer:
                         srv.config.focus_rules = rules
                         if hasattr(srv.input_injector, "focus_rules"):
                             srv.input_injector.focus_rules = list(rules)
+                    if "acoustic_gestures" in body:
+                        merged = {
+                            **srv.config.acoustic_gestures,
+                            **(body["acoustic_gestures"] if isinstance(body["acoustic_gestures"], dict) else {}),
+                        }
+                        if isinstance(body["acoustic_gestures"], dict) and isinstance(
+                            body["acoustic_gestures"].get("actions"), dict
+                        ):
+                            merged["actions"] = {
+                                **(srv.config.acoustic_gestures.get("actions") or {}),
+                                **body["acoustic_gestures"]["actions"],
+                            }
+                        srv.config.acoustic_gestures = sanitize_acoustic_gestures(merged)
+                        srv.acoustic_engine.configure(srv.config.acoustic_gestures)
+                        acoustic_changed = True
                     if "log_raw_keys" in body:
                         srv.config.log_raw_keys = bool(body["log_raw_keys"])
                     if "setup_completed" in body:
@@ -647,9 +704,39 @@ class ControlPanelServer:
                     save_config(srv.config)
                     if mic_mode_changed and srv.ble_bridge is not None and hasattr(srv.ble_bridge, "apply_mic_mode"):
                         srv.ble_bridge.apply_mic_mode()
+                    if acoustic_changed and srv.ble_bridge is not None and hasattr(srv.ble_bridge, "apply_acoustic_gestures"):
+                        srv.ble_bridge.apply_acoustic_gestures()
                     srv._notify_cfg()
                     srv.broadcast_state()
                     self._send_json(200, {"ok": True, "state": srv._build_live_state()})
+                    return
+
+                if path == "/api/acoustic-gestures/simulate":
+                    gesture = str(body.get("gesture", "")).strip()
+                    dry_run = bool(body.get("dry_run", False))
+                    if gesture not in GESTURE_IDS:
+                        self._send_json(400, {"ok": False, "error": "unknown_gesture"})
+                        return
+                    ev = srv.acoustic_engine.simulate_gesture(gesture, dry_run=dry_run)
+                    srv.broadcast_state()
+                    self._send_json(200, {"ok": True, "event": ev})
+                    return
+
+                if path == "/api/acoustic-gestures/local-mic":
+                    active = bool(body.get("active", False))
+                    dry_run = bool(body.get("dry_run", True))
+                    if active:
+                        try:
+                            info = srv.local_mic_tester.start(dry_run=dry_run, max_duration_s=90.0)
+                        except Exception as exc:
+                            self._send_json(400, {"ok": False, "error": str(exc)})
+                            return
+                        srv.broadcast_state()
+                        self._send_json(200, {"ok": True, **info})
+                    else:
+                        srv.local_mic_tester.stop()
+                        srv.broadcast_state()
+                        self._send_json(200, {"ok": True, "active": False})
                     return
 
                 if path == "/api/mappings":

@@ -173,6 +173,52 @@ DEFAULT_BUTTON_MAPPINGS: Dict[str, List[str]] = {
     "cc:0x00CD": ["play_pause"], # Play/Pause
 }
 
+ACOUSTIC_GESTURE_IDS = ("double_tap", "triple_tap", "quad_tap", "blow")
+
+DEFAULT_ACOUSTIC_GESTURES: Dict[str, Any] = {
+    "enabled": False,
+    "sensitivity": 1.0,
+    "cooldown_ms": 900,
+    "suppress_during_voice": True,
+    "actions": {
+        "double_tap": ["focus:toggle"],
+        "triple_tap": [],
+        "quad_tap": [],
+        "blow": ["vol_mute"],
+    },
+}
+
+
+def sanitize_acoustic_gestures(raw: Any) -> Dict[str, Any]:
+    """Validate and normalize acoustic gesture configuration."""
+    out: Dict[str, Any] = {
+        "enabled": bool(DEFAULT_ACOUSTIC_GESTURES["enabled"]),
+        "sensitivity": float(DEFAULT_ACOUSTIC_GESTURES["sensitivity"]),
+        "cooldown_ms": int(DEFAULT_ACOUSTIC_GESTURES["cooldown_ms"]),
+        "suppress_during_voice": bool(DEFAULT_ACOUSTIC_GESTURES["suppress_during_voice"]),
+        "actions": {k: list(v) for k, v in DEFAULT_ACOUSTIC_GESTURES["actions"].items()},
+    }
+    if not isinstance(raw, dict):
+        return out
+    if "enabled" in raw:
+        out["enabled"] = bool(raw["enabled"])
+    if "sensitivity" in raw:
+        out["sensitivity"] = round(_clamp_float(raw["sensitivity"], out["sensitivity"], 0.5, 1.5), 2)
+    if "cooldown_ms" in raw:
+        val = _clamp_optional_int(raw["cooldown_ms"], out["cooldown_ms"], 300, 5000)
+        if val is not None:
+            out["cooldown_ms"] = val
+    if "suppress_during_voice" in raw:
+        out["suppress_during_voice"] = bool(raw["suppress_during_voice"])
+    raw_actions = raw.get("actions")
+    if isinstance(raw_actions, dict):
+        for gid in ACOUSTIC_GESTURE_IDS:
+            if gid in raw_actions and isinstance(raw_actions[gid], list):
+                out["actions"][gid] = [
+                    str(item).strip().lower() for item in raw_actions[gid] if str(item).strip()
+                ]
+    return out
+
 
 @dataclass
 class MisayConfig:
@@ -189,6 +235,9 @@ class MisayConfig:
     enable_key_mapping: bool = True
     auto_focus_after_switch: bool = True
     focus_rules: List[Dict[str, Any]] = field(default_factory=list)
+    acoustic_gestures: Dict[str, Any] = field(
+        default_factory=lambda: sanitize_acoustic_gestures(DEFAULT_ACOUSTIC_GESTURES)
+    )
     max_voice_seconds: float = 60.0
     log_raw_keys: bool = True
     setup_completed: bool = False
@@ -349,6 +398,9 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
 
     if "focus_rules" in raw:
         cfg.focus_rules = sanitize_focus_rules(raw["focus_rules"])
+
+    if "acoustic_gestures" in raw:
+        cfg.acoustic_gestures = sanitize_acoustic_gestures(raw["acoustic_gestures"])
 
     # Ensure firmware_path stays valid if an old path was moved during packaging/upgrade.
     if not cfg.firmware_path or not Path(cfg.firmware_path).exists():

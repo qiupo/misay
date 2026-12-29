@@ -6,7 +6,7 @@ import collections
 import logging
 import sys
 import threading
-from typing import TYPE_CHECKING, Deque, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Deque, List, Optional, Tuple
 
 import numpy as np
 
@@ -246,10 +246,12 @@ class VirtualMicBridge:
         gain: float = 1.2,
         logger: Optional[logging.Logger] = None,
         refresh_devices: bool = False,
+        on_pcm_16k: Optional[Callable[[np.ndarray], None]] = None,
     ) -> None:
         self.device_substring = device_substring
         self.gain = float(gain)
         self.logger = logger or logging.getLogger("misay.audio")
+        self._on_pcm_16k: Optional[Callable[[np.ndarray], None]] = on_pcm_16k
 
         self._decoder = MsbcDecoder()
         self._resampler: Optional[av.AudioResampler] = None
@@ -278,6 +280,9 @@ class VirtualMicBridge:
 
     def set_gain(self, gain: float) -> None:
         self.gain = max(0.2, min(4.0, float(gain)))
+
+    def set_pcm_16k_callback(self, cb: Optional[Callable[[np.ndarray], None]]) -> None:
+        self._on_pcm_16k = cb
 
     def get_level(self) -> float:
         """Return normalized smoothed output RMS level (0.0..1.0) for VU meter."""
@@ -376,20 +381,27 @@ class VirtualMicBridge:
                 else None
             )
 
-    def feed_msbc_frame(self, frame_60b: bytes) -> bool:
+    def feed_msbc_frame(self, frame_60b: bytes, output_to_mic: bool = True) -> bool:
         with self._codec_lock:
             pcm = self._decoder.decode_packet(frame_60b)
             if pcm is None or pcm.size == 0:
                 return False
-            resampled = resample_int16(
-                pcm,
-                src_sr=MSBC_SR,
-                dst_sr=self._stream_sr,
-                gain=self.gain,
-                resampler=self._resampler,
-            )
-            self._fifo.push(resampled)
-            return True
+            if output_to_mic:
+                resampled = resample_int16(
+                    pcm,
+                    src_sr=MSBC_SR,
+                    dst_sr=self._stream_sr,
+                    gain=self.gain,
+                    resampler=self._resampler,
+                )
+                self._fifo.push(resampled)
+            cb = self._on_pcm_16k
+        if cb is not None:
+            try:
+                cb(pcm)
+            except Exception:
+                pass
+        return True
 
     def end_utterance(self) -> None:
         with self._codec_lock:

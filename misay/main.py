@@ -334,6 +334,13 @@ def main(argv=None) -> int:
         "--inspect-keys", nargs="?", const=30.0, type=float, help="Log raw remote keys without injecting"
     )
     parser.add_argument("--test-loopback", action="store_true", help="Verify CABLE Input -> CABLE Output loopback")
+    parser.add_argument(
+        "--test-gestures",
+        nargs="?",
+        const=30.0,
+        type=float,
+        help="Run local-mic acoustic gesture demo (double_tap/triple_tap/quad_tap/blow)",
+    )
     parser.add_argument("--install-autostart", action="store_true", help="Create Scheduled Task MisayRemoteBridge")
     parser.add_argument("--remove-autostart", action="store_true", help="Delete Scheduled Task MisayRemoteBridge")
     parser.add_argument("--autostart-status", action="store_true", help="Print autostart Scheduled Task status")
@@ -365,7 +372,14 @@ def main(argv=None) -> int:
 
     ensure_libusb_dll()
 
-    console_mode = args.headless or args.test_loopback or args.diagnose or bool(args.diagnose_out) or (args.inspect_keys is not None)
+    console_mode = (
+        args.headless
+        or args.test_loopback
+        or (args.test_gestures is not None)
+        or args.diagnose
+        or bool(args.diagnose_out)
+        or (args.inspect_keys is not None)
+    )
     migrated = migrate_legacy_data_dir()
     logger = setup_logging(console=console_mode)
     if migrated:
@@ -393,6 +407,48 @@ def main(argv=None) -> int:
     if args.test_loopback:
         return run_loopback_test(cfg, logger)
 
+    if args.test_gestures is not None:
+        from misay.acoustic_gestures import AcousticGestureEngine, LocalMicGestureTester
+
+        dur_s = max(5.0, float(args.test_gestures))
+
+        def _print_ev(ev: dict) -> None:
+            extra = ""
+            if ev.get("interval_ms") is not None:
+                extra = f" interval={ev['interval_ms']}ms"
+            elif ev.get("duration_ms") is not None:
+                extra = f" duration={ev['duration_ms']}ms"
+            print(
+                f"[GESTURE] {ev.get('label', ev['gesture'])} "
+                f"conf={ev['confidence']} peak={ev['peak']} "
+                f"cent={ev['centroid_hz']}Hz{extra}",
+                flush=True,
+            )
+
+        engine = AcousticGestureEngine(
+            config={**cfg.acoustic_gestures, "enabled": True},
+            input_injector=None,
+            on_event=_print_ev,
+            logger=logger,
+        )
+        tester = LocalMicGestureTester(engine, logger=logger)
+        try:
+            info = tester.start(dry_run=True, max_duration_s=dur_s)
+            print(
+                f"开始本机麦克风声学手势试玩（采样率 {info['sample_rate']} Hz，持续 {dur_s:.0f}s，Ctrl+C 结束）…\n"
+                "试试：轻敲桌面/外壳 2～4 下，或对麦克风吹气。",
+                flush=True,
+            )
+            deadline = time.monotonic() + dur_s
+            while time.monotonic() < deadline and tester.is_active:
+                time.sleep(0.2)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            tester.stop()
+            engine.stop()
+        return 0
+
     mutex = acquire_single_instance_mutex()
     if mutex is None:
         logger.info("Another instance of misay is already running.")
@@ -414,6 +470,7 @@ def main(argv=None) -> int:
         args.minimized,
     )
 
+    from misay.acoustic_gestures import AcousticGestureEngine
     from misay.audio_bridge import VirtualMicBridge
     from misay.ble_remote import BleRemoteBridge
     from misay.input_injector import InputInjector
@@ -422,6 +479,11 @@ def main(argv=None) -> int:
         logger=logger,
         auto_focus_after_switch=cfg.auto_focus_after_switch,
         focus_rules=cfg.focus_rules,
+    )
+    acoustic_engine = AcousticGestureEngine(
+        config=cfg.acoustic_gestures,
+        input_injector=injector,
+        logger=logger,
     )
     audio_bridge: Optional[VirtualMicBridge] = None
     audio_holder: dict[str, Optional[VirtualMicBridge]] = {"bridge": None}
@@ -433,6 +495,7 @@ def main(argv=None) -> int:
                     device_substring=cfg.audio_device_substring,
                     gain=cfg.audio_gain,
                     logger=logger,
+                    on_pcm_16k=lambda pcm: acoustic_engine.feed_pcm_16k(pcm, source="remote"),
                 )
                 audio_holder["bridge"] = audio_bridge
             except Exception as exc:
@@ -454,6 +517,7 @@ def main(argv=None) -> int:
                 config=cfg,
                 audio_bridge=audio_bridge,
                 input_injector=injector,
+                acoustic_engine=acoustic_engine,
                 logger=logger,
             )
             asyncio.run(ble.run_forever())
@@ -499,6 +563,7 @@ def main(argv=None) -> int:
             input_injector=injector,
             on_state_change=_on_state,
             on_raw_key=_on_raw_key,
+            acoustic_engine=acoustic_engine,
             logger=logger,
         )
 
@@ -512,6 +577,10 @@ def main(argv=None) -> int:
 
         def _on_audio_bridge_updated(new_bridge) -> None:
             audio_holder["bridge"] = new_bridge
+            if new_bridge is not None and hasattr(new_bridge, "set_pcm_16k_callback"):
+                new_bridge.set_pcm_16k_callback(
+                    lambda pcm: acoustic_engine.feed_pcm_16k(pcm, source="remote")
+                )
             app = tray_holder.get("app")
             if app is not None and hasattr(app, "set_audio_bridge"):
                 app.set_audio_bridge(new_bridge)
@@ -525,6 +594,7 @@ def main(argv=None) -> int:
             set_autostart=set_autostart_live,
             on_config_changed=_sync_ui_from_cfg,
             on_audio_bridge_updated=_on_audio_bridge_updated,
+            acoustic_engine=acoustic_engine,
             logger=logger,
         )
         web_server.start()
@@ -555,6 +625,7 @@ def main(argv=None) -> int:
     finally:
         if web_server is not None:
             web_server.stop()
+        acoustic_engine.stop()
         injector.release_all_held()
         active_audio = audio_holder.get("bridge")
         if active_audio is not None:

@@ -169,6 +169,7 @@ class BleRemoteBridge:
         inspect_keys: bool = False,
         on_state_change: Optional[Callable[[RemoteState], None]] = None,
         on_raw_key: Optional[Callable[[str, bool, str], None]] = None,
+        acoustic_engine=None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         self.config = config
@@ -177,6 +178,7 @@ class BleRemoteBridge:
         self.inspect_keys = inspect_keys
         self.on_state_change = on_state_change
         self.on_raw_key = on_raw_key
+        self.acoustic_engine = acoustic_engine
         self.logger = logger or logging.getLogger("misay.ble")
         self.state = RemoteState()
         self.remote_profiles = load_remote_profiles()
@@ -243,6 +245,13 @@ class BleRemoteBridge:
 
     def apply_mic_mode(self) -> None:
         """Signal the active BLE session to apply config.mic_mode immediately."""
+        self._signal_event(self._mode_change_event)
+        self._notify_wake()
+
+    def apply_acoustic_gestures(self) -> None:
+        """Apply updated acoustic gesture settings and re-evaluate silent Report 4 listening."""
+        if self.acoustic_engine is not None:
+            self.acoustic_engine.configure(self.config.acoustic_gestures)
         self._signal_event(self._mode_change_event)
         self._notify_wake()
 
@@ -988,6 +997,8 @@ class BleRemoteBridge:
                 "always_on_hotkey": False,
                 "always_on_preset": None,
                 "always_on_last_tap_wall": 0.0,
+                "gesture_listen": False,
+                "gesture_started_wall": 0.0,
                 "physical_down": False,
                 "gen": 0,
                 "preset": None,
@@ -999,6 +1010,7 @@ class BleRemoteBridge:
                 "resume_task": None,
                 "last_seq_byte": None,
             }
+            fallback_decoder = None
             pending_20b = {}
             prev_tokens_by_group = {}
             key_queue: asyncio.Queue = asyncio.Queue()
@@ -1070,7 +1082,7 @@ class BleRemoteBridge:
                     if delay_ms > 0:
                         await asyncio.sleep(delay_ms / 1000.0)
                     async with voice_lock:
-                        if voice_state["always_on"] or (
+                        if voice_state["always_on"] or voice_state["gesture_listen"] or (
                             self.config.mic_mode == "toggle"
                             and voice_state["active"]
                             and toggle_machine.phase == "streaming"
@@ -1093,6 +1105,8 @@ class BleRemoteBridge:
                     voice_state["last_seq_byte"] = None
                     preset = self.config.get_active_voice_preset()
                     voice_state["preset"] = preset
+                    if self.acoustic_engine is not None:
+                        self.acoustic_engine.set_voice_active(True)
                     self._set_state(status="recording", last_key_event=f"voice:start({reason})")
                     self._emit_raw_key("kbd:0x3E", True, reason)
                     if self.audio_bridge is not None:
@@ -1113,17 +1127,23 @@ class BleRemoteBridge:
                     voice_state["stop_task"] = None
                     voice_state["physical_down"] = False
                     toggle_machine.mark_stopped(time.monotonic())
-                    if voice_state["mic_enabled"] and not voice_state["always_on"]:
+                    keep_mic = bool(voice_state["always_on"] or voice_state["gesture_listen"])
+                    if voice_state["mic_enabled"] and not keep_mic:
                         await write_report4(False, reason)
                     if self.audio_bridge is not None and not voice_state["always_on"]:
                         self.audio_bridge.end_utterance()
                     if not self.inspect_keys:
                         await asyncio.to_thread(self.input_injector.on_voice_stop, preset)
+                    if self.acoustic_engine is not None:
+                        self.acoustic_engine.set_voice_active(False)
                     self._emit_raw_key("kbd:0x3E", False, reason)
                     self._set_state(
                         status="always_on" if voice_state["always_on"] else "connected",
                         last_key_event=f"voice:stop({reason})",
                     )
+                    if voice_state["gesture_listen"] and not voice_state["always_on"]:
+                        voice_state["gesture_started_wall"] = time.monotonic()
+                        schedule_resume_report4(80, "gesture_listen_resume")
 
             def schedule_voice_stop(reason: str, immediate: bool = False) -> None:
                 if not voice_state["active"]:
@@ -1147,6 +1167,8 @@ class BleRemoteBridge:
                     if not voice_state["always_on_hotkey"]:
                         voice_state["always_on_hotkey"] = True
                         voice_state["always_on_preset"] = preset
+                        if self.acoustic_engine is not None:
+                            self.acoustic_engine.set_voice_active(True)
                         self._set_state(status="recording", last_key_event=f"always_on:hotkey_on({reason})")
                         self._emit_raw_key("kbd:0x3E", True, reason)
                         if not self.inspect_keys:
@@ -1157,17 +1179,25 @@ class BleRemoteBridge:
                         voice_state["always_on_preset"] = None
                         if not self.inspect_keys:
                             await asyncio.to_thread(self.input_injector.on_voice_stop, prev_p)
+                        if self.acoustic_engine is not None:
+                            self.acoustic_engine.set_voice_active(False)
                         self._emit_raw_key("kbd:0x3E", False, reason)
                         self._set_state(status="always_on", last_key_event=f"always_on:hotkey_off({reason})")
 
             async def sync_mic_mode() -> None:
                 mode = self.config.mic_mode
+                want_gesture = bool(
+                    self.acoustic_engine is not None
+                    and (self.config.acoustic_gestures or {}).get("enabled")
+                    and mode != "always_on"
+                )
                 async with voice_lock:
                     _cancel_task("stop_task")
                     _cancel_task("resume_task")
                     toggle_machine.reset()
                     voice_state["physical_down"] = False
                     if mode == "always_on":
+                        voice_state["gesture_listen"] = False
                         if voice_state["active"]:
                             prev_p = voice_state["preset"] or self.config.get_active_voice_preset()
                             voice_state["active"] = False
@@ -1180,7 +1210,11 @@ class BleRemoteBridge:
                             voice_state["last_seq_byte"] = None
                             if self.audio_bridge is not None:
                                 self.audio_bridge.start_utterance()
-                            await write_report4(True, "always_on_start")
+                            if not voice_state["mic_enabled"]:
+                                await write_report4(True, "always_on_start")
+                        if self.acoustic_engine is not None:
+                            self.acoustic_engine.set_remote_listening(True)
+                            self.acoustic_engine.set_voice_active(bool(voice_state["always_on_hotkey"]))
                         self._set_state(
                             status="recording" if voice_state["always_on_hotkey"] else "always_on",
                             last_key_event="mic_mode:always_on",
@@ -1188,6 +1222,7 @@ class BleRemoteBridge:
                     else:
                         was_always_on = voice_state["always_on"]
                         voice_state["always_on"] = False
+                        voice_state["gesture_listen"] = want_gesture
                         if voice_state["always_on_hotkey"]:
                             prev_p = voice_state["always_on_preset"] or self.config.get_active_voice_preset()
                             voice_state["always_on_hotkey"] = False
@@ -1199,10 +1234,19 @@ class BleRemoteBridge:
                             voice_state["active"] = False
                             if not self.inspect_keys:
                                 await asyncio.to_thread(self.input_injector.on_voice_stop, prev_p)
-                        if was_always_on or voice_state["mic_enabled"]:
+                        if was_always_on and self.audio_bridge is not None:
+                            self.audio_bridge.end_utterance()
+                        if want_gesture:
+                            voice_state["gesture_started_wall"] = time.monotonic()
+                            if not voice_state["mic_enabled"]:
+                                await write_report4(True, "gesture_listen_start")
+                        elif was_always_on or voice_state["mic_enabled"]:
                             await write_report4(False, "mode_switch_off")
                             if self.audio_bridge is not None:
                                 self.audio_bridge.end_utterance()
+                        if self.acoustic_engine is not None:
+                            self.acoustic_engine.set_remote_listening(want_gesture)
+                            self.acoustic_engine.set_voice_active(False)
                         self._set_state(status="connected", last_key_event=f"mic_mode:{mode}")
 
             def on_voice_event(kind: str, reason: str, from_report5: bool = False) -> None:
@@ -1244,12 +1288,21 @@ class BleRemoteBridge:
                     voice_state["physical_down"] = True
                     _spawn_task(start_voice(reason))
                 else:
+                    if (
+                        voice_state["gesture_listen"]
+                        and from_report5
+                        and voice_state["active"]
+                        and (now - voice_state["started_wall"]) < 0.25
+                    ):
+                        # Guard against spurious rid=5:00 emitted while Report 4 is streaming.
+                        return
                     if not voice_state["physical_down"]:
                         return
                     voice_state["physical_down"] = False
                     schedule_voice_stop(reason)
 
             def handle_audio_frame(frame: bytes) -> None:
+                nonlocal fallback_decoder
                 if len(frame) < 2:
                     return
                 voice_state["last_audio_wall"] = time.monotonic()
@@ -1267,8 +1320,27 @@ class BleRemoteBridge:
                 voice_state["last_seq_byte"] = seq_b
                 self.state.frames_total += 1
                 self.state.drops_total += drops
+                emit_to_mic = bool(voice_state["active"] or voice_state["always_on"])
                 if self.audio_bridge is not None:
-                    self.audio_bridge.feed_msbc_frame(frame)
+                    try:
+                        self.audio_bridge.feed_msbc_frame(frame, output_to_mic=emit_to_mic)
+                    except TypeError:
+                        if emit_to_mic:
+                            self.audio_bridge.feed_msbc_frame(frame)
+                elif (
+                    self.acoustic_engine is not None
+                    and (self.config.acoustic_gestures or {}).get("enabled")
+                ):
+                    try:
+                        if fallback_decoder is None:
+                            from misay.audio_bridge import MsbcDecoder
+
+                            fallback_decoder = MsbcDecoder()
+                        pcm = fallback_decoder.decode_packet(frame)
+                        if pcm is not None and pcm.size > 0:
+                            self.acoustic_engine.feed_pcm_16k(pcm, source="remote")
+                    except Exception:
+                        pass
 
             def make_cb(rid: Optional[int], rtype: Optional[int]):
                 def cb(value: bytes) -> None:
@@ -1276,6 +1348,8 @@ class BleRemoteBridge:
                     # Voice control report (delegated to active RemoteProfile plugin)
                     vc_kind = profile.parse_voice_control(rid, raw)
                     if vc_kind is not None:
+                        if self.acoustic_engine is not None:
+                            self.acoustic_engine.notify_button_activity()
                         if self.config.log_raw_keys or self.inspect_keys:
                             self.logger.info(
                                 "VOICE_CTRL rid=%s val=%s kind=%s mode=%s phase=%s",
@@ -1300,11 +1374,15 @@ class BleRemoteBridge:
                         group_key, cur_tokens, voice_down = parsed
                         if group_key == "kbd":
                             if voice_down:
+                                if self.acoustic_engine is not None:
+                                    self.acoustic_engine.notify_button_activity()
                                 on_voice_event("down", "kbd_voice", from_report5=False)
                             elif not cur_tokens and (
                                 voice_state["physical_down"]
                                 or (self.config.mic_mode == "toggle" and toggle_machine.phase == "starting_hold")
                             ):
+                                if self.acoustic_engine is not None:
+                                    self.acoustic_engine.notify_button_activity()
                                 on_voice_event("up", "kbd_release", from_report5=False)
 
                         prev_tokens = prev_tokens_by_group.setdefault(group_key, set())
@@ -1312,6 +1390,9 @@ class BleRemoteBridge:
                         released = prev_tokens - cur_tokens
                         prev_tokens.clear()
                         prev_tokens.update(cur_tokens)
+
+                        if (pressed or released) and self.acoustic_engine is not None:
+                            self.acoustic_engine.notify_button_activity()
 
                         for tok in sorted(pressed):
                             if self.config.log_raw_keys or self.inspect_keys:
@@ -1404,12 +1485,18 @@ class BleRemoteBridge:
                 ):
                     break
                 now = time.monotonic()
-                if voice_state["always_on"]:
+                if voice_state["always_on"] or (voice_state["gesture_listen"] and not voice_state["active"]):
                     last_aud = voice_state["last_audio_wall"]
-                    gap = (now - last_aud) if last_aud > 0 else (now - voice_state["started_wall"])
+                    ref_start = (
+                        voice_state["started_wall"]
+                        if voice_state["always_on"]
+                        else voice_state["gesture_started_wall"]
+                    )
+                    gap = (now - last_aud) if last_aud > 0 else (now - ref_start)
                     threshold = 1.2 if last_aud > 0 else 1.5
                     if gap > threshold and (now - voice_state["last_keepalive_wall"]) >= 2.5:
-                        await write_report4(True, "always_on_keepalive")
+                        keep_reason = "always_on_keepalive" if voice_state["always_on"] else "gesture_listen_keepalive"
+                        await write_report4(True, keep_reason)
                 elif voice_state["active"]:
                     elapsed = now - voice_state["started_wall"]
                     last_aud = voice_state["last_audio_wall"]
@@ -1436,15 +1523,22 @@ class BleRemoteBridge:
             # Clean teardown of any active voice/always-on session
             _cancel_task("stop_task")
             _cancel_task("resume_task")
-            if voice_state["active"] or voice_state["always_on"] or voice_state["mic_enabled"]:
+            if voice_state["active"] or voice_state["always_on"] or voice_state["gesture_listen"] or voice_state["mic_enabled"]:
                 if not disconnected_event.is_set() and not _is_transport_dead() and voice_state["mic_enabled"]:
                     await write_report4(False, "session_teardown")
                 if self.audio_bridge is not None:
                     self.audio_bridge.end_utterance()
                 voice_state["active"] = False
                 voice_state["always_on"] = False
+                voice_state["gesture_listen"] = False
                 voice_state["always_on_hotkey"] = False
+            if self.acoustic_engine is not None:
+                self.acoustic_engine.set_remote_listening(False)
+                self.acoustic_engine.set_voice_active(False)
         finally:
+            if self.acoustic_engine is not None:
+                self.acoustic_engine.set_remote_listening(False)
+                self.acoustic_engine.set_voice_active(False)
             if voice_state is not None and _cancel_task is not None:
                 _cancel_task("stop_task")
                 _cancel_task("resume_task")

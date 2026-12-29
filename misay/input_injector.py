@@ -269,6 +269,10 @@ _FOCUS_ACTION_MAP: Dict[str, str] = {
     "focus:blur": "blur",
 }
 
+_SYSTEM_ACTION_MAP: Dict[str, str] = {
+    "system:display_sleep": "display_sleep",
+}
+
 
 def parse_focus_action(keys: List[str]) -> Optional[str]:
     """Parse ['focus:toggle'] -> 'toggle', ['focus:input'] -> 'input', ['focus:blur'] -> 'blur'."""
@@ -276,6 +280,14 @@ def parse_focus_action(keys: List[str]) -> Optional[str]:
         return None
     raw = str(keys[0]).strip().lower()
     return _FOCUS_ACTION_MAP.get(raw)
+
+
+def parse_system_action(keys: List[str]) -> Optional[str]:
+    """Parse ['system:display_sleep'] -> 'display_sleep', or return None."""
+    if len(keys) != 1:
+        return None
+    raw = str(keys[0]).strip().lower()
+    return _SYSTEM_ACTION_MAP.get(raw)
 
 
 def parse_sticky_action(keys: List[str]) -> Optional[Tuple[List[str], str]]:
@@ -330,6 +342,15 @@ def classify_button_behavior(keys: List[str]) -> ButtonBehavior:
             trigger="blur",
             badge="失焦导航",
             detail="让当前输入框失焦并恢复方向键滚动，长按不连发",
+        )
+
+    sys_act = parse_system_action(keys)
+    if sys_act == "display_sleep":
+        return ButtonBehavior(
+            kind="system_action",
+            trigger="display_sleep",
+            badge="熄屏(单次)",
+            detail="立即关闭显示器电源（晃动鼠标或按键唤醒），长按不连发",
         )
 
     if len(keys) == 1:
@@ -1075,6 +1096,60 @@ class InputInjector:
             self.logger.info("Voice stop tap combo: %s", keys)
             self.tap_combo(keys)
 
+    def _run_system_action(self, action: str) -> bool:
+        # Keep subclassed test injectors isolated from the live host display.
+        if type(self)._send_key is not InputInjector._send_key:
+            self.logger.debug("[isolated] system action=%s", action)
+            return True
+        if action == "display_sleep":
+            if sys.platform == "win32":
+                try:
+                    u32 = ctypes.WinDLL("user32", use_last_error=True)
+                    u32.PostMessageW.restype = ctypes.c_int
+                    u32.PostMessageW.argtypes = [c_void_p, c_uint32, c_uint64, ctypes.c_ssize_t]
+                    return bool(u32.PostMessageW(c_void_p(0xFFFF), 0x0112, 0xF170, 2))
+                except Exception as exc:
+                    self.logger.warning("display_sleep failed on Windows: %r", exc)
+                    return False
+            if sys.platform == "darwin":
+                try:
+                    from misay.proc_utils import run_hidden
+
+                    res = run_hidden(
+                        ["/usr/bin/pmset", "displaysleepnow"],
+                        capture_output=True,
+                        timeout=5,
+                    )
+                    return res.returncode == 0
+                except Exception as exc:
+                    self.logger.warning("display_sleep failed on macOS: %r", exc)
+                    return False
+            self.logger.debug("[non-win/mac] display_sleep skipped")
+            return False
+        return False
+
+    def trigger_once(self, keys: List[str], source_token: str = "acoustic") -> bool:
+        """Execute a momentary mapped action (used by acoustic gestures)."""
+        if self.paused or not keys:
+            return False
+        beh = classify_button_behavior(keys)
+        if beh.kind == "none":
+            return False
+        if beh.kind == "system_action":
+            with self._lock:
+                if self._sticky_modifiers:
+                    self._release_sticky_locked("system_action")
+            return self._run_system_action(beh.trigger)
+        if beh.kind == "focus_action":
+            self.on_button_press(source_token, {source_token: keys})
+            return True
+        if beh.kind == "sticky":
+            self.on_button_press(source_token, {source_token: keys})
+            self.on_button_release(source_token)
+            return True
+        self.tap_combo(keys, hold_ms=25)
+        return True
+
     def on_button_press(self, token: str, mappings: Dict[str, List[str]]) -> None:
         if self.paused:
             return
@@ -1084,6 +1159,13 @@ class InputInjector:
 
         beh = classify_button_behavior(keys)
         if beh.kind == "none":
+            return
+
+        if beh.kind == "system_action":
+            with self._lock:
+                if self._sticky_modifiers:
+                    self._release_sticky_locked("system_action")
+            self._run_system_action(beh.trigger)
             return
 
         if beh.kind == "focus_action":

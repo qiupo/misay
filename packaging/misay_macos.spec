@@ -50,6 +50,7 @@ hiddenimports = [
     "misay.web_server",
     "misay.ui_window",
     "misay.window_focus",
+    "misay.acoustic_gestures",
     "misay.icon_assets",
     "misay.winusb_manager",
     "misay.vbcable_manager",
