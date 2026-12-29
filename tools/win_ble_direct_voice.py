@@ -150,42 +150,34 @@ async def cmd_hci_check(moniker: str):
 
 def decode_msbc_frames(frames):
     """Decode list of (t_ms, seq_byte, frame_bytes) into int16 PCM array at 16 kHz."""
-    codec = av.CodecContext.create("sbc", "r")
-    codec.open()
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from misay.audio_bridge import MsbcDecoder
+
+    dec = MsbcDecoder()
     pcm_chunks = []
     ok_frames = 0
     err_frames = 0
     sample_rate = 16000
     for _, _, frame in frames:
-        # frame is H2 (2B) + mSBC (57B) [+ 1B pad]
-        msbc_payload = bytes(frame[2:59])
-        if len(msbc_payload) != 57 or msbc_payload[0] != MSBC_SYNCWORD:
+        if len(frame) < 59 or frame[2] != MSBC_SYNCWORD:
             err_frames += 1
             continue
         try:
-            pkt = av.Packet(msbc_payload)
-            decoded = codec.decode(pkt)
-            for af in decoded:
-                sample_rate = af.sample_rate
-                arr = af.to_ndarray()
-                # Convert planar/packed float or int to mono int16
-                if arr.ndim == 2:
-                    arr = arr[0]
-                if np.issubdtype(arr.dtype, np.floating):
-                    arr = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
-                elif arr.dtype != np.int16:
-                    arr = arr.astype(np.int16)
-                pcm_chunks.append(arr)
-            if decoded:
-                ok_frames += 1
-            else:
-                err_frames += 1
+            pcm = dec.decode_packet(frame)
+            if pcm is not None and pcm.size > 0:
+                pcm_chunks.append(pcm)
+            ok_frames += 1
         except Exception:
             err_frames += 1
-    if pcm_chunks:
-        pcm = np.concatenate(pcm_chunks)
-    else:
-        pcm = np.zeros(0, dtype=np.int16)
+    try:
+        tail = dec.flush()
+        if tail is not None and tail.size > 0:
+            pcm_chunks.append(tail)
+    except Exception:
+        pass
+    pcm = np.concatenate(pcm_chunks) if pcm_chunks else np.zeros(0, dtype=np.int16)
     return pcm, sample_rate, ok_frames, err_frames
 
 

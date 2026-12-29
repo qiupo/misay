@@ -44,11 +44,20 @@ RTL_LMP_SUB_FIRMWARES: Dict[int, Tuple[str, Optional[str]]] = {
 }
 RTL_VID_PID_FIRMWARES: Dict[Tuple[str, str], Tuple[str, Optional[str]]] = {
     ("0BDA", "B851"): ("rtl8851bu_fw.bin", None),
+    ("0BDA", "B85B"): ("rtl8852bu_fw.bin", "rtl8852bu_config.bin"),
+    ("0BDA", "B85C"): ("rtl8852bu_fw.bin", "rtl8852bu_config.bin"),
     ("0BDA", "8771"): ("rtl8761bu_fw.bin", "rtl8761bu_config.bin"),
+    ("0BDA", "877B"): ("rtl8761bu_fw.bin", "rtl8761bu_config.bin"),
     ("0BDA", "A725"): ("rtl8761bu_fw.bin", "rtl8761bu_config.bin"),
+    ("0BDA", "C820"): ("rtl8821c_fw.bin", "rtl8821c_config.bin"),
+    ("0BDA", "C821"): ("rtl8821c_fw.bin", "rtl8821c_config.bin"),
+    ("0BDA", "C82C"): ("rtl8822cu_fw.bin", "rtl8822cu_config.bin"),
     ("2357", "0604"): ("rtl8761bu_fw.bin", "rtl8761bu_config.bin"),
     ("0B05", "190E"): ("rtl8761bu_fw.bin", "rtl8761bu_config.bin"),
     ("2B89", "8761"): ("rtl8761bu_fw.bin", "rtl8761bu_config.bin"),
+    ("13D3", "3558"): ("rtl8822cu_fw.bin", "rtl8822cu_config.bin"),
+    ("13D3", "3563"): ("rtl8852bu_fw.bin", "rtl8852bu_config.bin"),
+    ("04CA", "4006"): ("rtl8852bu_fw.bin", "rtl8852bu_config.bin"),
 }
 
 # Map substring in Windows DriverStore Realtek filenames -> canonical bumble.drivers.rtk names.

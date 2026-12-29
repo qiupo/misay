@@ -29,6 +29,7 @@ from misay.paths import (
     get_log_path,
     get_runtime_path,
     get_user_plugins_dir,
+    read_log_tail,
     resource_path,
 )
 from misay.plugins.loader import describe_plugins
@@ -39,6 +40,37 @@ from misay.rtk_v2_firmware import (
     get_firmware_cache_status,
     save_rtk_firmware_bytes,
 )
+
+
+_MAX_JSON_BYTES = 4 * 1024 * 1024
+_MAX_VBCABLE_IMPORT_JSON_BYTES = 15 * 1024 * 1024
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised when an incoming HTTP JSON request exceeds _MAX_JSON_BYTES."""
+
+
+def focus_existing_instance(timeout: float = 1.5) -> bool:
+    """Ask a running Misay backend to focus (or open once) its single control panel window."""
+    rp = get_runtime_path()
+    if not rp.exists():
+        return False
+    try:
+        info = json.loads(rp.read_text(encoding="utf-8"))
+        port = int(info.get("port", 0))
+        token = str(info.get("token", ""))
+        if not port or not token:
+            return False
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/actions/focus-ui",
+            data=b"{}",
+            headers={"X-Misay-Token": token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
 
 
 def ping_existing_instance(timeout: float = 0.8) -> Optional[str]:
@@ -66,13 +98,15 @@ def ping_existing_instance(timeout: float = 0.8) -> Optional[str]:
 
 
 def open_app_window(url: str, logger: Optional[logging.Logger] = None) -> None:
-    """Open URL in native Edge WebView2 window (Misay icon), falling back to browser app window."""
+    """Open URL in the single native Edge WebView2 window, falling back cleanly if unavailable."""
     log = logger or logging.getLogger("misay.web")
     if sys.platform == "win32":
         if ui_window.focus_existing_ui_window():
             log.info("Focused existing native control panel window")
             return
         if ui_window.can_use_native_ui() and ui_window.launch_ui_subprocess(url, logger=log):
+            return
+        if ui_window.focus_existing_ui_window():
             return
     ui_window.open_browser_app_window(url, logger=log)
 
@@ -89,6 +123,7 @@ class ControlPanelServer:
         get_autostart: Callable[[], bool],
         set_autostart: Callable[[bool], bool],
         on_config_changed: Optional[Callable[[], None]] = None,
+        on_audio_bridge_updated: Optional[Callable[[Any], None]] = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         self.config = config
@@ -98,6 +133,7 @@ class ControlPanelServer:
         self._get_autostart = get_autostart
         self._set_autostart = set_autostart
         self._on_config_changed = on_config_changed
+        self._on_audio_bridge_updated = on_audio_bridge_updated
         self.logger = logger or logging.getLogger("misay.web")
 
         self.token = secrets.token_urlsafe(16)
@@ -110,6 +146,7 @@ class ControlPanelServer:
 
         self._cached_vbcable: Optional[Dict[str, Any]] = None
         self._cached_dongles: Optional[List[Dict[str, Any]]] = None
+        self._cached_environment: Optional[Dict[str, Any]] = None
 
         handler_cls = self._make_handler()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
@@ -154,7 +191,13 @@ class ControlPanelServer:
         rp = get_runtime_path()
         rp.parent.mkdir(parents=True, exist_ok=True)
         payload = {"url": self.url, "port": self.port, "token": self.token, "pid": os.getpid()}
-        rp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = rp.with_name(f".{rp.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, rp)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def broadcast(self, event: str, data: Any) -> None:
         msg = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -181,18 +224,35 @@ class ControlPanelServer:
             lvl = self.audio_bridge.get_level() if self.audio_bridge is not None else 0.0
             with self._sse_lock:
                 has_clients = bool(self._sse_clients)
-            if has_clients and (abs(lvl - last_sent) > 0.008 or (lvl > 0.005)):
-                last_sent = lvl
-                self.broadcast("vu", {"level": round(lvl, 4)})
-            time.sleep(0.08 if lvl > 0.005 else 0.25)
+            if has_clients:
+                if lvl <= 0.004:
+                    if last_sent > 0.0:
+                        last_sent = 0.0
+                        self.broadcast("vu", {"level": 0.0})
+                elif abs(lvl - last_sent) > 0.008 or lvl > 0.005:
+                    last_sent = lvl
+                    self.broadcast("vu", {"level": round(lvl, 4)})
+            self._stop_evt.wait(0.08 if lvl > 0.005 else 0.25)
+
+    def _compute_setup_flags(self, ble_status: str, bond_exists: bool) -> tuple[bool, bool]:
+        ble_active = ble_status in ("scanning", "connecting", "connected", "recording", "always_on")
+        ble_connected = ble_status in ("connected", "recording", "always_on")
+        has_winusb = any(
+            d.get("is_winusb") and (d.get("open_rw_ok") or ble_active)
+            for d in (self._cached_dongles or [])
+        )
+        vbcable_ok = bool(self._cached_vbcable and self._cached_vbcable.get("installed"))
+        needs_setup = not (vbcable_ok and has_winusb and (bool(bond_exists) or ble_connected))
+        return ble_active, needs_setup
 
     def _build_live_state(self) -> Dict[str, Any]:
         st = self.ble_bridge.state if self.ble_bridge is not None else None
+        ble_status = st.status if st else "paused"
         bond_exists = Path(self.config.bond_store_path).exists()
-        return {
+        data: Dict[str, Any] = {
             "version": __version__,
             "ble": {
-                "status": st.status if st else "paused",
+                "status": ble_status,
                 "battery_pct": st.battery_pct if st else None,
                 "last_error": st.last_error if st else "",
                 "frames_total": st.frames_total if st else 0,
@@ -222,12 +282,53 @@ class ControlPanelServer:
             "button_hold_behaviors": describe_button_mappings_behavior(self.config.button_mappings),
             "active_preset": self.config.get_active_voice_preset(),
         }
+        if self._cached_vbcable is not None and self._cached_dongles is not None:
+            ble_active, needs_setup = self._compute_setup_flags(ble_status, bond_exists)
+            data["ble_active"] = ble_active
+            data["needs_setup"] = needs_setup
+        return data
+
+    def _ensure_audio_bridge_live(self, refresh_devices: bool = True) -> bool:
+        if self.audio_bridge is not None and self.audio_bridge.is_open:
+            return True
+        from misay.audio_bridge import VirtualMicBridge
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                if self.audio_bridge is not None:
+                    self.audio_bridge.reopen(refresh_devices=refresh_devices)
+                    new_bridge = self.audio_bridge
+                else:
+                    new_bridge = VirtualMicBridge(
+                        device_substring=self.config.audio_device_substring,
+                        gain=self.config.audio_gain,
+                        logger=self.logger,
+                        refresh_devices=refresh_devices,
+                    )
+                self.audio_bridge = new_bridge
+                if self.ble_bridge is not None:
+                    self.ble_bridge.audio_bridge = new_bridge
+                if self._on_audio_bridge_updated is not None:
+                    try:
+                        self._on_audio_bridge_updated(new_bridge)
+                    except Exception:
+                        pass
+                return True
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.6)
+        self.logger.warning("Audio bridge refresh warning: %r", last_exc)
+        return False
 
     def _build_full_state(self, refresh_hw: bool = False) -> Dict[str, Any]:
         if refresh_hw or self._cached_vbcable is None:
             self._cached_vbcable = vbcable_manager.get_vbcable_status()
         if refresh_hw or self._cached_dongles is None:
             self._cached_dongles = winusb_manager.list_bluetooth_usb_dongles()
+        if refresh_hw or self._cached_environment is None:
+            self._cached_environment = winusb_manager.inspect_system_environment()
         data = self._build_live_state()
         data["presets"] = VOICE_PRESETS
         data["repo_url"] = REPO_URL
@@ -236,21 +337,16 @@ class ControlPanelServer:
         data["plugins"] = describe_plugins()
         data["vbcable"] = self._cached_vbcable
         data["dongles"] = self._cached_dongles
+        data["environment"] = self._cached_environment
         data["firmware"] = get_firmware_cache_status()
         data["data_dir"] = str(get_data_dir())
         data["config_path"] = str(get_config_path())
         data["log_path"] = str(get_log_path())
-        ble_active = data["ble"]["status"] in ("scanning", "connecting", "connected", "recording", "always_on")
-        has_winusb = any(
-            d.get("is_winusb") and (d.get("open_rw_ok") or ble_active)
-            for d in (self._cached_dongles or [])
+        ble_active, needs_setup = self._compute_setup_flags(
+            data["ble"]["status"], data["bond_exists"]
         )
         data["ble_active"] = ble_active
-        data["needs_setup"] = not (
-            bool(self._cached_vbcable and self._cached_vbcable.get("installed"))
-            and has_winusb
-            and data["bond_exists"]
-        )
+        data["needs_setup"] = needs_setup
         return data
 
     def _notify_cfg(self) -> None:
@@ -269,8 +365,24 @@ class ControlPanelServer:
             def log_message(self, format: str, *args) -> None:
                 return
 
+            def end_headers(self) -> None:
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                super().end_headers()
+
             def _parsed(self):
                 return urllib.parse.urlparse(self.path)
+
+            def _check_host(self) -> bool:
+                host_hdr = (self.headers.get("Host") or "").strip()
+                if not host_hdr:
+                    return True
+                try:
+                    parsed_host = urllib.parse.urlsplit(f"//{host_hdr}").hostname
+                except ValueError:
+                    return False
+                return parsed_host in ("127.0.0.1", "localhost")
 
             def _check_auth(self, parsed) -> bool:
                 hdr_tok = self.headers.get("X-Misay-Token", "")
@@ -291,11 +403,20 @@ class ControlPanelServer:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _read_json(self) -> Dict[str, Any]:
-                length = int(self.headers.get("Content-Length", "0") or 0)
-                if length <= 0:
+            def _read_json(self, max_bytes: int = _MAX_JSON_BYTES) -> Dict[str, Any]:
+                raw_len = self.headers.get("Content-Length", "0")
+                try:
+                    length = int(raw_len or 0)
+                except ValueError as exc:
+                    raise ValueError("invalid Content-Length") from exc
+                if length < 0:
+                    raise ValueError("negative Content-Length")
+                if length > max_bytes:
+                    self.close_connection = True
+                    raise _PayloadTooLargeError()
+                if length == 0:
                     return {}
-                raw = self.rfile.read(min(length, 3 * 1024 * 1024))
+                raw = self.rfile.read(length)
                 data = json.loads(raw.decode("utf-8"))
                 return data if isinstance(data, dict) else {}
 
@@ -317,6 +438,9 @@ class ControlPanelServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:
+                if not self._check_host():
+                    self._send_json(403, {"error": "forbidden_host"})
+                    return
                 parsed = self._parsed()
                 path = parsed.path
 
@@ -359,9 +483,7 @@ class ControlPanelServer:
 
                 if path == "/api/logs":
                     lp = get_log_path()
-                    lines: List[str] = []
-                    if lp.exists():
-                        lines = lp.read_text(encoding="utf-8", errors="replace").splitlines()[-150:]
+                    lines = read_log_tail(lp, max_lines=150)
                     self._send_json(200, {"lines": lines, "path": str(lp)})
                     return
 
@@ -400,22 +522,38 @@ class ControlPanelServer:
                     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                         pass
                     finally:
+                        should_unpause = False
                         with srv._sse_lock:
                             if q in srv._sse_clients:
                                 srv._sse_clients.remove(q)
+                            if not srv._sse_clients and srv.input_injector.paused:
+                                should_unpause = True
+                        if should_unpause:
+                            srv.input_injector.paused = False
                     return
 
                 self._send_json(404, {"error": "not_found"})
 
             def do_POST(self) -> None:
+                if not self._check_host():
+                    self._send_json(403, {"error": "forbidden_host"})
+                    return
                 parsed = self._parsed()
                 if not self._check_auth(parsed):
                     self._send_json(401, {"error": "unauthorized"})
                     return
 
                 path = parsed.path
+                max_bytes = (
+                    _MAX_VBCABLE_IMPORT_JSON_BYTES
+                    if path == "/api/setup/vbcable-import"
+                    else _MAX_JSON_BYTES
+                )
                 try:
-                    body = self._read_json()
+                    body = self._read_json(max_bytes=max_bytes)
+                except _PayloadTooLargeError:
+                    self._send_json(413, {"error": "payload_too_large"})
+                    return
                 except Exception:
                     self._send_json(400, {"error": "invalid_json"})
                     return
@@ -473,8 +611,8 @@ class ControlPanelServer:
                         srv.config.log_raw_keys = bool(body["log_raw_keys"])
                     if "setup_completed" in body:
                         srv.config.setup_completed = bool(body["setup_completed"])
-                    if "target_address" in body and body["target_address"]:
-                        srv.config.target_address = str(body["target_address"]).strip().upper()
+                    if "target_address" in body:
+                        srv.config.target_address = str(body["target_address"] or "").strip().upper()
                     save_config(srv.config)
                     if mic_mode_changed and srv.ble_bridge is not None and hasattr(srv.ble_bridge, "apply_mic_mode"):
                         srv.ble_bridge.apply_mic_mode()
@@ -521,9 +659,32 @@ class ControlPanelServer:
 
                 if path == "/api/actions/test-tone":
                     if srv.audio_bridge is None or not srv.audio_bridge.is_open:
+                        vb_st = vbcable_manager.get_vbcable_status()
+                        if vb_st.get("installed"):
+                            srv._ensure_audio_bridge_live(refresh_devices=True)
+                    if srv.audio_bridge is None or not srv.audio_bridge.is_open:
                         self._send_json(400, {"ok": False, "error": "虚拟麦克风尚未就绪，请先在安装向导中安装 VB-CABLE"})
                         return
                     srv.audio_bridge.play_test_tone(duration_s=1.0, freq_hz=440.0)
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/actions/focus-ui":
+                    threading.Thread(
+                        target=lambda: open_app_window(srv.url, logger=srv.logger),
+                        name="misay-focus-ui",
+                        daemon=True,
+                    ).start()
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/actions/open-mic-privacy":
+                    if sys.platform == "win32":
+                        try:
+                            os.startfile("ms-settings:privacy-microphone")  # type: ignore[attr-defined]
+                        except Exception as exc:
+                            self._send_json(500, {"ok": False, "error": str(exc)})
+                            return
                     self._send_json(200, {"ok": True})
                     return
 
@@ -684,25 +845,7 @@ class ControlPanelServer:
                                 progress_cb=lambda m: srv.broadcast("setup_progress", {"step": "vbcable", "message": m})
                             )
                             if res.get("ok"):
-                                if srv.audio_bridge is not None:
-                                    try:
-                                        srv.audio_bridge.reopen()
-                                    except Exception as exc:
-                                        srv.logger.warning("Reopen audio bridge warning: %r", exc)
-                                else:
-                                    try:
-                                        from misay.audio_bridge import VirtualMicBridge
-
-                                        new_bridge = VirtualMicBridge(
-                                            device_substring=srv.config.audio_device_substring,
-                                            gain=srv.config.audio_gain,
-                                            logger=srv.logger,
-                                        )
-                                        srv.audio_bridge = new_bridge
-                                        if srv.ble_bridge is not None:
-                                            srv.ble_bridge.audio_bridge = new_bridge
-                                    except Exception as exc:
-                                        srv.logger.warning("Create audio bridge warning: %r", exc)
+                                srv._ensure_audio_bridge_live(refresh_devices=True)
                             srv._cached_vbcable = vbcable_manager.get_vbcable_status()
                             srv.broadcast("setup_progress", {"step": "vbcable", "done": True, "result": res})
                             srv.broadcast_state()
@@ -716,6 +859,49 @@ class ControlPanelServer:
                             srv._setup_busy.release()
 
                     threading.Thread(target=_worker, name="misay-vbcable-install", daemon=True).start()
+                    self._send_json(202, {"ok": True, "started": True})
+                    return
+
+                if path == "/api/setup/vbcable-import":
+                    filename = str(body.get("filename", "")).strip()
+                    content_b64 = str(body.get("content_b64", "")).strip()
+                    if not filename or not content_b64:
+                        self._send_json(400, {"ok": False, "error": "缺少文件名或文件内容"})
+                        return
+                    try:
+                        raw_bytes = base64.b64decode(content_b64, validate=True)
+                    except Exception:
+                        self._send_json(400, {"ok": False, "error": "安装包 Base64 解码失败"})
+                        return
+                    if len(raw_bytes) > vbcable_manager.MAX_VBCABLE_ZIP_BYTES:
+                        self._send_json(400, {"ok": False, "error": "ZIP 安装包超过 10 MB 上限"})
+                        return
+                    if not srv._setup_busy.acquire(blocking=False):
+                        self._send_json(409, {"ok": False, "error": "另一项驱动操作正在进行中"})
+                        return
+
+                    def _worker():
+                        try:
+                            res = vbcable_manager.install_vbcable_from_zip_bytes(
+                                filename,
+                                raw_bytes,
+                                progress_cb=lambda m: srv.broadcast("setup_progress", {"step": "vbcable", "message": m}),
+                            )
+                            if res.get("ok"):
+                                srv._ensure_audio_bridge_live(refresh_devices=True)
+                            srv._cached_vbcable = vbcable_manager.get_vbcable_status()
+                            srv.broadcast("setup_progress", {"step": "vbcable", "done": True, "result": res})
+                            srv.broadcast_state()
+                        except Exception as exc:
+                            srv.logger.exception("VB-CABLE import failed: %r", exc)
+                            srv.broadcast(
+                                "setup_progress",
+                                {"step": "vbcable", "done": True, "result": {"ok": False, "error": str(exc)}},
+                            )
+                        finally:
+                            srv._setup_busy.release()
+
+                    threading.Thread(target=_worker, name="misay-vbcable-import", daemon=True).start()
                     self._send_json(202, {"ok": True, "started": True})
                     return
 
@@ -742,19 +928,17 @@ class ControlPanelServer:
                                     srv.config.usb_moniker = res["moniker"]
                                 save_config(srv.config)
                                 srv._cached_dongles = res.get("dongles")
-                                if srv.ble_bridge is not None:
-                                    srv.ble_bridge.resume_after_driver_change()
                             srv.broadcast("setup_progress", {"step": "winusb", "done": True, "result": res})
                             srv.broadcast_state()
                         except Exception as exc:
                             srv.logger.exception("WinUSB takeover failed: %r", exc)
-                            if srv.ble_bridge is not None:
-                                srv.ble_bridge.resume_after_driver_change()
                             srv.broadcast(
                                 "setup_progress",
                                 {"step": "winusb", "done": True, "result": {"ok": False, "error": str(exc)}},
                             )
                         finally:
+                            if srv.ble_bridge is not None:
+                                srv.ble_bridge.resume_after_driver_change()
                             srv._setup_busy.release()
 
                     threading.Thread(target=_worker, name="misay-winusb-takeover", daemon=True).start()
@@ -775,6 +959,10 @@ class ControlPanelServer:
                                 inst,
                                 progress_cb=lambda m: srv.broadcast("setup_progress", {"step": "winusb", "message": m}),
                             )
+                            if res.get("ok") and inst and inst.upper() == (srv.config.dongle_instance_id or "").upper():
+                                srv.config.dongle_instance_id = ""
+                                srv.config.usb_moniker = ""
+                                save_config(srv.config)
                             srv._cached_dongles = res.get("dongles") or winusb_manager.list_bluetooth_usb_dongles()
                             srv.broadcast("setup_progress", {"step": "winusb", "done": True, "result": res})
                             srv.broadcast_state()
@@ -785,6 +973,8 @@ class ControlPanelServer:
                                 {"step": "winusb", "done": True, "result": {"ok": False, "error": str(exc)}},
                             )
                         finally:
+                            if srv.ble_bridge is not None:
+                                srv.ble_bridge.resume_after_driver_change()
                             srv._setup_busy.release()
 
                     threading.Thread(target=_worker, name="misay-winusb-restore", daemon=True).start()

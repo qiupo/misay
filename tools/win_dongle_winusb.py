@@ -209,28 +209,31 @@ def verify_open_rw(path: str):
 
 
 def show_status():
-    ps = rf"""
+    ps = r"""
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
-$id = '{TARGET_INSTANCE_ID}'
+$id = $env:MISAY_PS_TARGET_ID
 Write-Host "=== TARGET MI_00 BLUETOOTH NODE ==="
 $dev = Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue
-if ($dev) {{
+if ($dev) {
     Write-Host ("  Status=$($dev.Status) Problem=$($dev.Problem) Class=$($dev.Class) Name=$($dev.FriendlyName)")
-}}
-Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_DriverInfPath,DEVPKEY_Device_DriverInfSection,DEVPKEY_Device_Service -ErrorAction SilentlyContinue | ForEach-Object {{
+}
+Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_DriverInfPath,DEVPKEY_Device_DriverInfSection,DEVPKEY_Device_Service -ErrorAction SilentlyContinue | ForEach-Object {
     Write-Host ("  $($_.KeyName) = $($_.Data)")
-}}
+}
 Write-Host "=== UNTOUCHED SIBLING & ETHERNET CHECK ==="
-Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {{ $_.InstanceId -like 'USB\VID_0BDA&PID_B851&MI_02*' }} | ForEach-Object {{
+Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'USB\VID_0BDA&PID_B851&MI_02*' } | ForEach-Object {
     Write-Host ("  MI_02 WiFi: Status=$($_.Status) Problem=$($_.Problem) Name=$($_.FriendlyName)")
-}}
-Get-NetAdapter | Where-Object {{ $_.InterfaceDescription -like '*Intel*Ethernet*' }} | ForEach-Object {{
+}
+Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '*Intel*Ethernet*' } | ForEach-Object {
     Write-Host ("  Ethernet: Status=$($_.Status) Desc=$($_.InterfaceDescription)")
-}}
+}
 """
-    out = subprocess.check_output(["powershell", "-NoProfile", "-Command", ps], stderr=subprocess.STDOUT).decode(
-        "utf-8", errors="replace"
-    )
+    env = {**os.environ, "MISAY_PS_TARGET_ID": TARGET_INSTANCE_ID}
+    out = subprocess.check_output(
+        ["powershell", "-NoProfile", "-Command", ps],
+        stderr=subprocess.STDOUT,
+        env=env,
+    ).decode("utf-8", errors="replace")
     print(out.strip())
     print(f"Interface GUID: {INTERFACE_GUID}")
     print(f"Registry DeviceInterfaceGUIDs: {read_interface_guids()}")

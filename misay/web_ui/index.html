@@ -10,60 +10,113 @@
 </head>
 <body>
   <div class="app-shell">
+    <!-- Top Header -->
     <header class="app-header">
       <div class="brand">
         <div class="brand-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="9" y="3" width="6" height="11" rx="3"></rect>
-            <path d="M5 11a7 7 0 0 0 14 0"></path>
-            <line x1="12" y1="18" x2="12" y2="21"></line>
-            <line x1="8" y1="21" x2="16" y2="21"></line>
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2.5" width="6" height="11" rx="3"></rect>
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0"></path>
+            <line x1="12" y1="17.5" x2="12" y2="21"></line>
+            <line x1="8.5" y1="21" x2="15.5" y2="21"></line>
           </svg>
         </div>
-        <div>
-          <h1 class="brand-title">Misay 无线语音桥</h1>
-          <p class="brand-subtitle">小米电视 4S 蓝牙遥控器 · 零延迟 mSBC → VB-CABLE</p>
+        <div class="brand-copy">
+          <div class="brand-title-row">
+            <h1 class="brand-title">Misay</h1>
+            <span class="version-chip mono" id="version-chip">v1.0.0</span>
+          </div>
+          <p class="brand-subtitle">小米电视 4S 遥控器 · 无线语音麦与快捷键桥接</p>
         </div>
       </div>
 
       <div class="header-status">
-        <span id="conn-pill" class="status-pill status-scanning">
+        <span id="conn-pill" class="status-pill status-unconfigured">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="conn-text">正在初始化…</span>
         </span>
-        <span id="battery-pill" class="meta-pill" hidden>电量 --%</span>
-        <button type="button" id="btn-reconnect" class="btn btn-secondary btn-sm">重连遥控器</button>
+        <span id="battery-pill" class="meta-pill mono" hidden>--%</span>
+        <button type="button" id="btn-theme-toggle" class="icon-btn" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <button type="button" id="btn-reconnect" class="btn btn-secondary btn-sm">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          <span>重连</span>
+        </button>
       </div>
     </header>
 
-    <div class="tabs-bar" role="tablist" aria-label="控制面板分页">
-      <button type="button" role="tab" id="tab-voice" aria-selected="true" tabindex="0" data-panel="panel-voice">
-        语音与状态
-      </button>
-      <button type="button" role="tab" id="tab-keys" aria-selected="false" tabindex="-1" data-panel="panel-keys">
-        按键映射
-      </button>
-      <button type="button" role="tab" id="tab-setup" aria-selected="false" tabindex="-1" data-panel="panel-setup">
-        安装向导 &amp; 设备维护
-      </button>
-    </div>
+    <!-- Primary Tabs -->
+    <nav class="tabs-wrap" aria-label="控制面板分页">
+      <div class="tabs-bar" role="tablist" aria-label="控制面板分页">
+        <button type="button" role="tab" id="tab-voice" aria-selected="true" tabindex="0" data-panel="panel-voice">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="10" rx="3"></rect>
+            <path d="M5 10a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+          <span>总览与语音</span>
+        </button>
+        <button type="button" role="tab" id="tab-keys" aria-selected="false" tabindex="-1" data-panel="panel-keys">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="7" y="2" width="10" height="20" rx="3"></rect>
+            <circle cx="12" cy="10" r="2.2"></circle>
+            <line x1="10" y1="16.5" x2="14" y2="16.5"></line>
+          </svg>
+          <span>按键映射</span>
+        </button>
+        <button type="button" role="tab" id="tab-setup" aria-selected="false" tabindex="-1" data-panel="panel-setup">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>安装向导与维护</span>
+          <span id="tab-setup-dot" class="tab-dot" hidden aria-hidden="true"></span>
+        </button>
+      </div>
+    </nav>
 
     <main class="panels-container">
-      <!-- TAB 1: VOICE & STATUS -->
+      <!-- TAB 1: OVERVIEW & VOICE -->
       <section role="tabpanel" id="panel-voice" aria-labelledby="tab-voice" tabindex="0">
         <div class="panel-inner">
-          <div class="grid-two">
-            <div class="card">
+          <div id="setup-reminder-banner" class="callout callout-info" hidden>
+            <div class="callout-copy">
+              <strong>还有初始化步骤待完成</strong>
+              <span>完成 3 步安装向导后，遥控器即可作为无线语音麦克风使用。</span>
+            </div>
+            <button type="button" id="btn-go-setup" class="btn btn-primary btn-sm">前往向导</button>
+          </div>
+
+          <div class="hero-grid">
+            <div class="card hero-card">
               <div class="card-head">
-                <h2>实时麦克风电平</h2>
-                <span id="audio-dev-label" class="muted-text">检测中…</span>
-              </div>
-              <div class="vu-wrap">
-                <div class="vu-track" role="progressbar" aria-label="虚拟麦克风输出电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="vu-bar-wrap">
-                  <div class="vu-fill" id="vu-fill"></div>
+                <div>
+                  <h2>实时麦克风电平</h2>
+                  <span id="audio-dev-label" class="muted-text">检测中…</span>
                 </div>
-                <span id="vu-text" class="mono muted-text">0%</span>
+                <span id="audio-ready-pill" class="badge badge-pending">检测中</span>
               </div>
+
+              <div class="vu-panel">
+                <div class="vu-wrap">
+                  <progress id="vu-bar" class="vu-progress" aria-label="虚拟麦克风输出电平" max="100" value="0"></progress>
+                  <span id="vu-text" class="mono vu-pct">0%</span>
+                </div>
+                <div class="vu-scale" aria-hidden="true">
+                  <span>−∞</span><span>−24 dB</span><span>−12 dB</span><span>−3 dB</span><span>0 dB</span>
+                </div>
+              </div>
+
               <div class="stats-row">
                 <div class="stat-item">
                   <span class="stat-label">已解码语音帧</span>
@@ -74,12 +127,20 @@
                   <span id="stat-drops" class="stat-value mono">0</span>
                 </div>
                 <div class="stat-item">
-                  <span class="stat-label">当前预设</span>
+                  <span class="stat-label">当前输入法预设</span>
                   <span id="stat-preset" class="stat-value">—</span>
                 </div>
               </div>
+
               <div class="button-row">
-                <button type="button" id="btn-test-tone" class="btn btn-primary">播放 1 秒测试音</button>
+                <button type="button" id="btn-test-tone" class="btn btn-primary">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                  </svg>
+                  <span>播放 1 秒测试音</span>
+                </button>
                 <button type="button" id="btn-set-default-mic" class="btn btn-secondary">设为默认麦克风</button>
               </div>
             </div>
@@ -91,25 +152,27 @@
               <div class="control-group">
                 <label for="slider-gain" class="control-label">
                   <span>麦克风增益</span>
-                  <span id="gain-value" class="mono">1.2x</span>
+                  <span id="gain-value" class="value-chip mono">1.2x</span>
                 </label>
-                <input type="range" id="slider-gain" min="0.5" max="3.0" step="0.1" value="1.2">
+                <input type="range" id="slider-gain" min="0.2" max="4.0" step="0.1" value="1.2">
               </div>
               <div class="control-group">
                 <label for="slider-tail" class="control-label">
-                  <span>松手尾音缓冲（防吞尾字）</span>
-                  <span id="tail-value" class="mono">350 ms</span>
+                  <span>松手尾音缓冲</span>
+                  <span id="tail-value" class="value-chip mono">350 ms</span>
                 </label>
                 <input type="range" id="slider-tail" min="0" max="800" step="50" value="350">
+                <span class="field-hint">防止松开语音键过快时吞掉末尾字音</span>
               </div>
+              <div class="divider"></div>
               <div class="toggle-list">
                 <label class="toggle-row">
                   <input type="checkbox" id="chk-keymap" checked>
-                  <span>启用遥控器其他按键映射（方向/确认/返回/音量等）</span>
+                  <span>启用方向 / 确认 / 返回 / 音量等按键映射</span>
                 </label>
                 <label class="toggle-row">
                   <input type="checkbox" id="chk-autostart">
-                  <span>开机自动启动并常驻系统托盘（无弹窗）</span>
+                  <span>开机自动启动并静默常驻系统托盘</span>
                 </label>
               </div>
             </div>
@@ -117,17 +180,21 @@
 
           <div class="card section-gap">
             <div class="card-head">
-              <h2>麦克风收音模式（实时生效）</h2>
-              <span id="mic-mode-hint" class="muted-text">支持免按住持续收音或长按省电</span>
+              <div>
+                <h2>麦克风收音模式</h2>
+                <span id="mic-mode-hint" class="muted-text">点击即时生效，无需重连遥控器</span>
+              </div>
             </div>
-            <div id="mic-mode-grid" class="preset-grid"></div>
-            <p id="always-on-tip" class="muted-text small-note" hidden>常开模式下遥控器连上即持续收音并自动保活（无需按住任何键），适合搭配任意语音软件随时说话；电量消耗会高于长按模式，不用时可随时切回「长按说话」。</p>
+            <div id="mic-mode-grid" class="preset-grid three-col"></div>
+            <p id="always-on-tip" class="callout-inline" hidden>常开模式下遥控器连上即持续收音并自动保活（无需按住任何键），适合搭配任意语音软件随时说话；耗电相对较高，不用时可随时切回「长按说话」。</p>
           </div>
 
           <div class="card section-gap">
             <div class="card-head">
-              <h2>语音输入预设（点击即时生效）</h2>
-              <span class="muted-text">按住遥控器「语音键」即可触发</span>
+              <div>
+                <h2>语音输入法预设</h2>
+                <span class="muted-text">按下遥控器「语音键」时触发对应软件快捷键</span>
+              </div>
             </div>
             <div id="preset-grid" class="preset-grid"></div>
 
@@ -159,48 +226,73 @@
         <div class="panel-inner">
           <div class="mapping-layout">
             <div class="card remote-card">
-              <div class="card-head">
+              <div class="card-head remote-card-head">
                 <h2>遥控器实时视图</h2>
-                <span class="muted-text">按下实体键会高亮</span>
+                <span class="muted-text">按下实体键实时高亮</span>
               </div>
               <div class="remote-shell" aria-label="小米 4S 遥控器按键图示">
-                <button type="button" class="rc-btn rc-power" data-token="kbd:0x66" title="电源键">
-                  <span>⏻</span>
-                </button>
+                <div class="rc-top-row">
+                  <button type="button" class="rc-btn rc-power" data-token="kbd:0x66" title="电源键" aria-label="电源键">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+                      <line x1="12" y1="2" x2="12" y2="12"></line>
+                    </svg>
+                  </button>
+                  <span class="rc-mic-hole" aria-hidden="true"></span>
+                </div>
                 <button type="button" class="rc-btn rc-voice" data-token="kbd:0x3E" title="语音键（固定用于语音输入）">
-                  <span>🎙</span>
-                  <small>语音</small>
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="10" rx="3"></rect>
+                    <path d="M5 10a7 7 0 0 0 14 0"></path>
+                  </svg>
+                  <span>语音</span>
                 </button>
 
                 <div class="rc-dpad">
-                  <button type="button" class="rc-dir rc-up" data-token="kbd:0x52" aria-label="上">▲</button>
-                  <button type="button" class="rc-dir rc-left" data-token="kbd:0x50" aria-label="左">◀</button>
+                  <button type="button" class="rc-dir rc-up" data-token="kbd:0x52" aria-label="上">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"></polyline></svg>
+                  </button>
+                  <button type="button" class="rc-dir rc-left" data-token="kbd:0x50" aria-label="左">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 6 9 12 15 18"></polyline></svg>
+                  </button>
                   <button type="button" class="rc-ok" data-token="kbd:0x28" aria-label="确认">OK</button>
-                  <button type="button" class="rc-dir rc-right" data-token="kbd:0x4F" aria-label="右">▶</button>
-                  <button type="button" class="rc-dir rc-down" data-token="kbd:0x51" aria-label="下">▼</button>
+                  <button type="button" class="rc-dir rc-right" data-token="kbd:0x4F" aria-label="右">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                  </button>
+                  <button type="button" class="rc-dir rc-down" data-token="kbd:0x51" aria-label="下">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
                 </div>
 
                 <div class="rc-nav-row">
-                  <button type="button" class="rc-btn rc-round" data-token="kbd:0xF1" title="返回">↩</button>
-                  <button type="button" class="rc-btn rc-round" data-token="kbd:0x4A" title="主页">⌂</button>
-                  <button type="button" class="rc-btn rc-round" data-token="kbd:0x65" title="菜单">≡</button>
+                  <button type="button" class="rc-btn rc-round" data-token="kbd:0xF1" title="返回" aria-label="返回">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
+                  </button>
+                  <button type="button" class="rc-btn rc-round" data-token="kbd:0x4A" title="主页" aria-label="主页">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"></circle></svg>
+                  </button>
+                  <button type="button" class="rc-btn rc-round" data-token="kbd:0x65" title="菜单" aria-label="菜单">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="7" x2="19" y2="7"></line><line x1="5" y1="12" x2="19" y2="12"></line><line x1="5" y1="17" x2="19" y2="17"></line></svg>
+                  </button>
                 </div>
 
                 <div class="rc-vol-pill">
-                  <button type="button" class="rc-vol-btn" data-token="kbd:0x80" title="音量+">+</button>
+                  <button type="button" class="rc-vol-btn" data-token="kbd:0x80" title="音量+" aria-label="音量加">+</button>
                   <span class="rc-vol-label">音量</span>
-                  <button type="button" class="rc-vol-btn" data-token="kbd:0x81" title="音量−">−</button>
+                  <button type="button" class="rc-vol-btn" data-token="kbd:0x81" title="音量−" aria-label="音量减">−</button>
                 </div>
+                <span class="rc-brand-mark">MI</span>
               </div>
-              <p class="remote-hint">点击左侧按键可定位右侧映射；语音键固定用于语音输入预设。</p>
+              <p class="remote-hint">点击左侧任意按键可定位右侧映射；语音键固定用于语音输入。</p>
             </div>
 
             <div class="card mapping-table-card">
               <div class="card-head">
-                <h2>按键自定义映射</h2>
-                <div class="header-actions">
-                  <button type="button" id="btn-reset-mappings" class="btn btn-secondary btn-sm">恢复默认映射</button>
+                <div>
+                  <h2>按键自定义映射</h2>
+                  <span class="muted-text">自动匹配最适合每个动作的长按连发/防误触行为</span>
                 </div>
+                <button type="button" id="btn-reset-mappings" class="btn btn-secondary btn-sm">恢复默认映射</button>
               </div>
 
               <div id="raw-key-banner" class="raw-banner" hidden>
@@ -212,112 +304,278 @@
                 <table class="mapping-table">
                   <thead>
                     <tr>
-                      <th>遥控器按键</th>
-                      <th>当前快捷键</th>
-                      <th>常用动作</th>
-                      <th>自定义录制</th>
+                      <th scope="col">遥控器按键</th>
+                      <th scope="col">当前快捷键与长按</th>
+                      <th scope="col">常用动作</th>
+                      <th scope="col">自定义录制</th>
                     </tr>
                   </thead>
                   <tbody id="mapping-tbody"></tbody>
                 </table>
               </div>
-              <p class="muted-text small-note">提示：系统会自动为每个动作匹配长按行为——方向键、翻页、退格、音量、撤销与窗口切换（Alt+Tab / Ctrl+Tab）支持长按连续滚动/调节/连切；确认、返回、静音、播放暂停与关闭标签等自动单次防误触；空格长按保持按下状态（兼容视频长按倍速）。悬停快捷键旁标签可查看详情。选择「智能连按 / 长按多选 (Alt+Tab)」后，连按或长按均可连续切窗口，松手保留约 1.4 秒供方向键微调或 OK 确认。</p>
+              <p class="muted-text small-note">悬停快捷键旁标签可查看长按详情。选择「智能连按 / 长按多选 (Alt+Tab)」后，连按或长按均可连续切换窗口，松手保留 1.4 秒供方向键微调或 OK 确认。</p>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 3: SETUP WIZARD & MAINTENANCE -->
+      <!-- TAB 3: GUIDED SETUP WIZARD & MAINTENANCE -->
       <section role="tabpanel" id="panel-setup" aria-labelledby="tab-setup" hidden>
         <div class="panel-inner">
+          <!-- Environment Pre-flight Bar -->
+          <div class="env-strip" id="env-strip" aria-label="系统环境检测">
+            <div class="env-main">
+              <span class="env-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+                  <line x1="2" y1="20" x2="22" y2="20"></line>
+                </svg>
+              </span>
+              <span id="env-os-label">正在检测系统环境…</span>
+            </div>
+            <div class="env-chips" id="env-chips"></div>
+          </div>
+
+          <!-- Actionable Warning for Mic Privacy Deny -->
+          <div id="env-mic-alert" class="callout callout-warn" hidden>
+            <div class="callout-copy">
+              <strong>系统麦克风隐私权限已关闭</strong>
+              <span>Windows 阻止了桌面应用使用麦克风，语音输入法将无法收音。</span>
+            </div>
+            <button type="button" id="btn-open-mic-privacy" class="btn btn-secondary btn-sm">打开系统麦克风权限</button>
+          </div>
+
+          <!-- Completion Banner (when all 3 steps are done) -->
+          <div id="setup-complete-card" class="complete-banner" hidden>
+            <div class="complete-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+            </div>
+            <div class="complete-copy">
+              <h2>全部 3 步已就绪</h2>
+              <p>虚拟麦克风、WinUSB 蓝牙适配器与遥控器配对都已配置完成，现在可以随时按语音键说话。</p>
+            </div>
+            <div class="button-row">
+              <button type="button" id="btn-complete-test-mic" class="btn btn-secondary">播放测试音</button>
+              <button type="button" id="btn-complete-go-voice" class="btn btn-primary">进入语音控制面板</button>
+            </div>
+          </div>
+
+          <!-- Interactive 3-Step Stepper -->
+          <div class="stepper" role="group" aria-label="安装向导步骤">
+            <button type="button" class="step-pill" data-step="1" id="stepper-1" aria-current="step">
+              <span class="step-circle" id="stepper-icon-1">1</span>
+              <span class="step-pill-copy">
+                <strong>虚拟麦克风</strong>
+                <small id="stepper-sub-1">检测中</small>
+              </span>
+            </button>
+            <div class="step-connector" id="connector-1-2" aria-hidden="true"></div>
+            <button type="button" class="step-pill" data-step="2" id="stepper-2">
+              <span class="step-circle" id="stepper-icon-2">2</span>
+              <span class="step-pill-copy">
+                <strong>蓝牙适配器</strong>
+                <small id="stepper-sub-2">检测中</small>
+              </span>
+            </button>
+            <div class="step-connector" id="connector-2-3" aria-hidden="true"></div>
+            <button type="button" class="step-pill" data-step="3" id="stepper-3">
+              <span class="step-circle" id="stepper-icon-3">3</span>
+              <span class="step-pill-copy">
+                <strong>配对遥控器</strong>
+                <small id="stepper-sub-3">检测中</small>
+              </span>
+            </button>
+          </div>
+
+          <!-- Step Cards (Accordion-style focus: active step expanded) -->
           <div class="wizard-steps">
             <!-- Step 1: VB-CABLE -->
-            <div class="card wizard-card">
-              <div class="wizard-head">
-                <div class="step-num">1</div>
-                <div class="wizard-title-wrap">
-                  <h2>虚拟麦克风驱动（VB-CABLE）</h2>
-                  <p class="muted-text">首次点击将自动从 VB-Audio 官方源下载并静默安装；自动保护你的默认外放音箱。</p>
-                </div>
+            <div class="card wizard-card" id="wizard-card-1" data-expanded="true">
+              <button type="button" class="wizard-head-btn" data-toggle-step="1" aria-expanded="true">
+                <span class="step-num" id="wiz-num-1">1</span>
+                <span class="wizard-title-wrap">
+                  <h2>安装虚拟麦克风（VB-CABLE）</h2>
+                  <span class="muted-text" id="wiz-vb-subtitle">将遥控器语音变成 Windows 通用麦克风输入，自动保护原有外放音箱</span>
+                </span>
                 <span id="wiz-vb-badge" class="badge badge-pending">检测中</span>
-              </div>
-              <div id="wiz-vb-details" class="wizard-meta"></div>
-              <div class="button-row">
-                <button type="button" id="btn-install-vbcable" class="btn btn-primary">一键下载并安装 VB-CABLE</button>
-                <button type="button" id="btn-wiz-set-mic" class="btn btn-secondary">将 CABLE Output 设为默认麦</button>
+              </button>
+
+              <div class="wizard-body" id="wiz-body-1">
+                <div class="flow-diagram" aria-label="音频流向示意">
+                  <div class="flow-node">
+                    <span class="flow-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="3"></rect><circle cx="12" cy="10" r="2"></circle></svg>
+                    </span>
+                    <strong>遥控器语音</strong>
+                    <small>16 kHz mSBC</small>
+                  </div>
+                  <span class="flow-arrow" aria-hidden="true">→</span>
+                  <div class="flow-node flow-node-accent">
+                    <span class="flow-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h3l2-6 4 12 2-6h5"></path></svg>
+                    </span>
+                    <strong>Misay 实时解码</strong>
+                    <small>自动增益 &amp; 重采样</small>
+                  </div>
+                  <span class="flow-arrow" aria-hidden="true">→</span>
+                  <div class="flow-node">
+                    <span class="flow-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="10" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path></svg>
+                    </span>
+                    <strong>CABLE Output</strong>
+                    <small>系统默认麦克风</small>
+                  </div>
+                </div>
+
+                <div class="trust-row">
+                  <span class="trust-chip">国内镜像加速</span>
+                  <span class="trust-chip">微软 WHQL 签名 + SHA-256 校验</span>
+                  <span class="trust-chip">自动保护默认外放音箱</span>
+                </div>
+
+                <div id="wiz-vb-details" class="wizard-status-grid"></div>
+
+                <div class="button-row">
+                  <button type="button" id="btn-install-vbcable" class="btn btn-primary">一键加速安装 VB-CABLE</button>
+                  <button type="button" id="btn-wiz1-test-mic" class="btn btn-secondary">播放 1 秒测试音</button>
+                  <button type="button" id="btn-wiz-set-mic" class="btn btn-secondary">设为默认麦克风</button>
+                </div>
+
+                <details class="sub-disclosure">
+                  <summary>下载慢或离线环境？手动下载并导入 ZIP</summary>
+                  <div class="sub-disclosure-body">
+                    <p class="muted-text" style="margin:0 0 10px">国内网络将自动依次尝试 6 个加速镜像节点与 VB-Audio 官方源。若所在网络均不可达，可在浏览器访问 <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">vb-audio.com/Cable</a> 下载 <span class="mono">VBCABLE_Driver_Pack.zip</span> 后点击右侧导入（仅支持 .zip，上限 10 MB）。</p>
+                    <button type="button" id="btn-import-vbcable" class="btn btn-secondary btn-sm">手动导入 VB-CABLE ZIP</button>
+                    <input type="file" id="input-vbcable-file" accept=".zip" hidden>
+                  </div>
+                </details>
               </div>
             </div>
 
             <!-- Step 2: USB BT Dongle -->
-            <div class="card wizard-card">
-              <div class="wizard-head">
-                <div class="step-num">2</div>
-                <div class="wizard-title-wrap">
-                  <h2>专用蓝牙适配器接管（WinUSB）</h2>
-                  <p class="muted-text">仅允许接管蓝牙接口（已严格屏蔽 Wi-Fi 与有线网卡），可随时一键还原原厂驱动。</p>
-                </div>
+            <div class="card wizard-card" id="wizard-card-2" data-expanded="false">
+              <button type="button" class="wizard-head-btn" data-toggle-step="2" aria-expanded="false">
+                <span class="step-num" id="wiz-num-2">2</span>
+                <span class="wizard-title-wrap">
+                  <h2>接管专用蓝牙适配器（WinUSB）</h2>
+                  <span class="muted-text">独占蓝牙接口直读遥控器语音；已硬性屏蔽 Wi-Fi 与有线网卡</span>
+                </span>
                 <span id="wiz-bt-badge" class="badge badge-pending">检测中</span>
-              </div>
-              <div id="dongle-list" class="dongle-list"></div>
-              <div class="button-row">
-                <button type="button" id="btn-refresh-dongles" class="btn btn-secondary">刷新蓝牙设备</button>
-                <button type="button" id="btn-restore-bt" class="btn btn-danger-outline">恢复原厂蓝牙驱动</button>
-              </div>
-              <div class="firmware-row">
-                <div id="wiz-fw-details" class="wizard-meta">蓝牙冷启动固件：检测中…</div>
+              </button>
+
+              <div class="wizard-body" id="wiz-body-2" hidden>
+                <div id="bt-env-banner" class="callout callout-info" hidden></div>
+
+                <div id="dongle-list" class="dongle-list"></div>
+
+                <div id="non-usb-bt-box" class="callout callout-warn" hidden></div>
+
                 <div class="button-row">
-                  <button type="button" id="btn-fetch-firmware" class="btn btn-secondary btn-sm">自动获取固件</button>
-                  <button type="button" id="btn-import-firmware" class="btn btn-secondary btn-sm">手动导入固件</button>
-                  <input type="file" id="input-firmware-file" accept=".dat,.bin" hidden>
+                  <button type="button" id="btn-refresh-dongles" class="btn btn-secondary">刷新蓝牙设备</button>
+                  <button type="button" id="btn-restore-bt" class="btn btn-danger-outline">恢复原厂蓝牙驱动</button>
                 </div>
+
+                <details class="sub-disclosure">
+                  <summary>高级选项：冷启动固件缓存与手动导入</summary>
+                  <div class="sub-disclosure-body">
+                    <div id="wiz-fw-details" class="wizard-meta">蓝牙冷启动固件：检测中…</div>
+                    <div class="button-row">
+                      <button type="button" id="btn-fetch-firmware" class="btn btn-secondary btn-sm">自动获取固件</button>
+                      <button type="button" id="btn-import-firmware" class="btn btn-secondary btn-sm">手动导入固件 (.dat/.bin)</button>
+                      <input type="file" id="input-firmware-file" accept=".dat,.bin" hidden>
+                    </div>
+                  </div>
+                </details>
               </div>
             </div>
 
             <!-- Step 3: Pairing -->
-            <div class="card wizard-card">
-              <div class="wizard-head">
-                <div class="step-num">3</div>
-                <div class="wizard-title-wrap">
+            <div class="card wizard-card" id="wizard-card-3" data-expanded="false">
+              <button type="button" class="wizard-head-btn" data-toggle-step="3" aria-expanded="false">
+                <span class="step-num" id="wiz-num-3">3</span>
+                <span class="wizard-title-wrap">
                   <h2>配对连接小米 4S 遥控器</h2>
-                  <p class="muted-text">首次配对请同时按住遥控器「主页键 + 菜单键」直至提示连接；已配对只需按任意键唤醒。</p>
-                </div>
+                  <span class="muted-text">同时按住「主页键 + 菜单键」即可自动发现并完成免密配对</span>
+                </span>
                 <span id="wiz-pair-badge" class="badge badge-pending">检测中</span>
-              </div>
-              <div id="wiz-pair-details" class="wizard-meta"></div>
-              <div class="button-row">
-                <button type="button" id="btn-pair-reconnect" class="btn btn-primary">开始扫描 / 重连</button>
-                <button type="button" id="btn-clear-bond" class="btn btn-danger-outline">清除配对记录并重新配对</button>
-                <button type="button" id="btn-wiz-test-mic" class="btn btn-secondary">播放 1 秒测试音</button>
+              </button>
+
+              <div class="wizard-body" id="wiz-body-3" hidden>
+                <div class="pair-layout">
+                  <div class="pair-remote-mini" aria-hidden="true">
+                    <div class="mini-shell">
+                      <span class="mini-power"></span>
+                      <span class="mini-voice"></span>
+                      <span class="mini-dpad"></span>
+                      <div class="mini-nav">
+                        <span class="mini-btn"></span>
+                        <span class="mini-btn mini-btn-glow" title="主页键">⌂</span>
+                        <span class="mini-btn mini-btn-glow" title="菜单键">≡</span>
+                      </div>
+                      <span class="mini-vol"></span>
+                    </div>
+                    <span class="mini-caption">同时按住发光的两键</span>
+                  </div>
+
+                  <div class="pair-steps-col">
+                    <ol class="pair-checklist">
+                      <li>将遥控器靠近蓝牙适配器（30 厘米内最佳）。</li>
+                      <li><strong>同时按住「主页键 ⌂」与「菜单键 ≡」</strong>约 2 秒，听到滴声或下方状态变为「已连接」即可松手。</li>
+                      <li>后续日常使用只需按遥控器任意按键即可自动回连。</li>
+                    </ol>
+                    <div id="wiz-pair-details" class="wizard-meta"></div>
+                    <div class="button-row">
+                      <button type="button" id="btn-pair-reconnect" class="btn btn-primary">开始扫描 / 重连</button>
+                      <button type="button" id="btn-clear-bond" class="btn btn-danger-outline">清除配对并重配</button>
+                      <button type="button" id="btn-wiz-test-mic" class="btn btn-secondary">播放 1 秒测试音</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
+          <!-- Live Operation Progress Console -->
           <div id="setup-progress-box" class="progress-log" hidden>
-            <div class="progress-log-title">操作进度</div>
+            <div class="progress-log-head">
+              <span class="progress-spinner" id="setup-progress-spinner" hidden aria-hidden="true"></span>
+              <span id="setup-progress-title">操作进度</span>
+            </div>
             <pre id="setup-progress-text"></pre>
           </div>
 
-          <div class="card section-gap">
-            <div class="card-head">
-              <h2>插件扩展 &amp; AI 适配助手</h2>
-              <div class="header-actions">
-                <button type="button" id="btn-open-pluginsdir" class="btn btn-secondary btn-sm">打开插件目录</button>
-                <button type="button" id="btn-copy-diagnostics" class="btn btn-primary btn-sm">一键复制 AI 硬件诊断报告</button>
+          <!-- Collapsible Advanced Maintenance -->
+          <div class="advanced-grid">
+            <details class="card disclosure-card">
+              <summary class="disclosure-summary">
+                <span>插件扩展 &amp; AI 硬件适配助手</span>
+                <span class="muted-text">支持热插拔适配其他蓝牙棒 / 遥控器</span>
+              </summary>
+              <div class="disclosure-body">
+                <p class="muted-text" style="margin-top:0">如果换了其他蓝牙棒或遥控器，复制脱敏硬件报告（已内置远端仓库 <a id="link-github-repo" href="https://github.com/qiupo/misay" target="_blank" rel="noopener noreferrer">qiupo/misay</a> 直链与离线接口速查，无需重打包 exe），把 AI 生成的 <span class="mono">.py</span> 插件放进 <span class="mono">%LOCALAPPDATA%\Misay\plugins\</span> 重启即生效。</p>
+                <div id="plugins-summary" class="wizard-meta">加载插件列表…</div>
+                <div class="button-row">
+                  <button type="button" id="btn-copy-diagnostics" class="btn btn-primary btn-sm">一键复制 AI 硬件诊断报告</button>
+                  <button type="button" id="btn-open-pluginsdir" class="btn btn-secondary btn-sm">打开插件目录</button>
+                </div>
               </div>
-            </div>
-            <p class="muted-text" style="margin-top:0">如果换了其他蓝牙棒或遥控器，点右侧按钮复制脱敏硬件报告（已内置远端仓库 <a id="link-github-repo" href="https://github.com/qiupo/misay" target="_blank" rel="noopener noreferrer">qiupo/misay</a> 直链与离线接口速查，无需本地源码或重打包 exe），把 AI 生成的 <span class="mono">.py</span> 插件放进 <span class="mono">%LOCALAPPDATA%\Misay\plugins\</span> 重启即生效。</p>
-            <div id="plugins-summary" class="wizard-meta">加载插件列表…</div>
-          </div>
+            </details>
 
-          <div class="card section-gap">
-            <div class="card-head">
-              <h2>运行日志与数据目录</h2>
-              <div class="header-actions">
-                <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm">刷新日志</button>
-                <button type="button" id="btn-open-datadir" class="btn btn-secondary btn-sm">打开数据目录</button>
+            <details class="card disclosure-card">
+              <summary class="disclosure-summary">
+                <span>运行日志与数据目录</span>
+                <span class="muted-text">查看最近 150 行日志或导出配置文件</span>
+              </summary>
+              <div class="disclosure-body">
+                <div class="button-row" style="margin-bottom:10px">
+                  <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm">刷新日志</button>
+                  <button type="button" id="btn-open-datadir" class="btn btn-secondary btn-sm">打开数据目录</button>
+                </div>
+                <pre id="log-viewer" class="log-viewer">加载日志中…</pre>
               </div>
-            </div>
-            <pre id="log-viewer" class="log-viewer">加载日志中…</pre>
+            </details>
           </div>
         </div>
       </section>

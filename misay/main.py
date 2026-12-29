@@ -84,7 +84,7 @@ def autostart_status() -> bool:
         ["schtasks.exe", "/query", "/tn", TASK_NAME],
         capture_output=True,
         text=True,
-        encoding="utf-8",
+        encoding="mbcs" if sys.platform == "win32" else "utf-8",
         errors="replace",
     )
     return res.returncode == 0
@@ -110,10 +110,12 @@ def _autostart_command_and_args() -> tuple[str, str, str]:
     if is_frozen():
         exe = Path(sys.executable).resolve()
         return str(exe), "--minimized", str(exe.parent)
-    pythonw = Path(r"C:\misay\.venv\Scripts\pythonw.exe")
+    repo_root = Path(__file__).resolve().parent.parent
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
     if not pythonw.exists():
-        pythonw = Path(sys.executable)
-    return str(pythonw), "-m misay --minimized", r"C:\misay"
+        venv_pythonw = repo_root / ".venv" / "Scripts" / "pythonw.exe"
+        pythonw = venv_pythonw if venv_pythonw.exists() else Path(sys.executable)
+    return str(pythonw), "-m misay --minimized", str(repo_root)
 
 
 def install_autostart() -> None:
@@ -173,7 +175,7 @@ def install_autostart() -> None:
             ["schtasks.exe", "/create", "/tn", TASK_NAME, "/xml", xml_path, "/f"],
             capture_output=True,
             text=True,
-            encoding="utf-8",
+            encoding="mbcs" if sys.platform == "win32" else "utf-8",
             errors="replace",
         )
         if res.returncode != 0:
@@ -187,7 +189,7 @@ def remove_autostart() -> None:
         ["schtasks.exe", "/delete", "/tn", TASK_NAME, "/f"],
         capture_output=True,
         text=True,
-        encoding="utf-8",
+        encoding="mbcs" if sys.platform == "win32" else "utf-8",
         errors="replace",
     )
     if res.returncode != 0:
@@ -351,11 +353,12 @@ def main(argv=None) -> int:
     if mutex is None:
         logger.info("Another instance of misay is already running.")
         if not args.minimized and not console_mode:
-            from misay.web_server import open_app_window, ping_existing_instance
+            from misay.web_server import focus_existing_instance, open_app_window, ping_existing_instance
 
-            existing_url = ping_existing_instance()
-            if existing_url:
-                open_app_window(existing_url, logger=logger)
+            if not focus_existing_instance():
+                existing_url = ping_existing_instance()
+                if existing_url:
+                    open_app_window(existing_url, logger=logger)
         return 0
 
     logger.info(
@@ -373,6 +376,7 @@ def main(argv=None) -> int:
 
     injector = InputInjector(logger=logger)
     audio_bridge: Optional[VirtualMicBridge] = None
+    audio_holder: dict[str, Optional[VirtualMicBridge]] = {"bridge": None}
     web_server = None
     try:
         if args.inspect_keys is None:
@@ -382,6 +386,7 @@ def main(argv=None) -> int:
                     gain=cfg.audio_gain,
                     logger=logger,
                 )
+                audio_holder["bridge"] = audio_bridge
             except Exception as exc:
                 logger.warning("VirtualMicBridge unavailable at startup (install via Setup Wizard): %r", exc)
 
@@ -457,6 +462,12 @@ def main(argv=None) -> int:
             if ws is not None:
                 ws.broadcast_state()
 
+        def _on_audio_bridge_updated(new_bridge) -> None:
+            audio_holder["bridge"] = new_bridge
+            app = tray_holder.get("app")
+            if app is not None and hasattr(app, "set_audio_bridge"):
+                app.set_audio_bridge(new_bridge)
+
         web_server = ControlPanelServer(
             config=cfg,
             audio_bridge=audio_bridge,
@@ -465,6 +476,7 @@ def main(argv=None) -> int:
             get_autostart=get_autostart_cached,
             set_autostart=set_autostart_live,
             on_config_changed=_sync_ui_from_cfg,
+            on_audio_bridge_updated=_on_audio_bridge_updated,
             logger=logger,
         )
         web_server.start()
@@ -496,8 +508,9 @@ def main(argv=None) -> int:
         if web_server is not None:
             web_server.stop()
         injector.release_all_held()
-        if audio_bridge is not None:
-            audio_bridge.close()
+        active_audio = audio_holder.get("bridge")
+        if active_audio is not None:
+            active_audio.close()
         release_mutex(mutex)
 
 

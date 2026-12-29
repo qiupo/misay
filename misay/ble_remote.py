@@ -4,22 +4,37 @@ from __future__ import annotations
 
 from misay import ensure_libusb_dll
 
-ensure_libusb_dll()
-
 import asyncio
 import logging
+import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Set
 
-from bumble import hci
-from bumble.core import AdvertisingData, UUID
-from bumble.device import ConnectionParametersPreferences, Device, Peer
-from bumble.gatt import Characteristic
-from bumble.keys import JsonKeyStore
-from bumble.pairing import PairingConfig, PairingDelegate
-from bumble.transport import open_transport
+_BUMBLE_IMPORT_ERROR: Optional[ImportError] = None
+try:
+    from bumble import hci
+    from bumble.core import AdvertisingData, UUID
+    from bumble.device import ConnectionParametersPreferences, Device, Peer
+    from bumble.gatt import Characteristic
+    from bumble.keys import JsonKeyStore
+    from bumble.pairing import PairingConfig, PairingDelegate
+    from bumble.transport import open_transport
+except ImportError as _exc:
+    _BUMBLE_IMPORT_ERROR = _exc
+    hci = None  # type: ignore[assignment]
+    AdvertisingData = None  # type: ignore[assignment]
+    UUID = None  # type: ignore[assignment]
+    ConnectionParametersPreferences = None  # type: ignore[assignment]
+    Device = None  # type: ignore[assignment]
+    Peer = None  # type: ignore[assignment]
+    Characteristic = None  # type: ignore[assignment]
+    JsonKeyStore = None  # type: ignore[assignment]
+    PairingConfig = None  # type: ignore[assignment]
+    PairingDelegate = None  # type: ignore[assignment]
+    open_transport = None  # type: ignore[assignment]
 
 from misay.audio_bridge import H2_SEQ, VirtualMicBridge
 from misay.config import MisayConfig, save_config
@@ -30,13 +45,14 @@ from misay.rtk_v2_firmware import ensure_controller_firmware
 from misay import winusb_manager
 
 TARGET_NAME_KEYWORDS = ("小米", "mi rc", "xiaomi")
+_H2_SEQ_INDEX = {b: i for i, b in enumerate(H2_SEQ)}
 
-HID_SERVICE_UUID = UUID.from_16_bits(0x1812)
-BATTERY_SERVICE_UUID = UUID.from_16_bits(0x180F)
-REPORT_MAP_UUID = UUID.from_16_bits(0x2A4B)
-REPORT_UUID = UUID.from_16_bits(0x2A4D)
-REPORT_REF_UUID = UUID.from_16_bits(0x2908)
-BATTERY_LEVEL_UUID = UUID.from_16_bits(0x2A19)
+HID_SERVICE_UUID = UUID.from_16_bits(0x1812) if UUID is not None else None
+BATTERY_SERVICE_UUID = UUID.from_16_bits(0x180F) if UUID is not None else None
+REPORT_MAP_UUID = UUID.from_16_bits(0x2A4B) if UUID is not None else None
+REPORT_UUID = UUID.from_16_bits(0x2A4D) if UUID is not None else None
+REPORT_REF_UUID = UUID.from_16_bits(0x2908) if UUID is not None else None
+BATTERY_LEVEL_UUID = UUID.from_16_bits(0x2A19) if UUID is not None else None
 
 HID_MSBC_ENABLE_REPORT = 4
 HID_MSBC_CONTROL_REPORT = 5
@@ -45,9 +61,13 @@ HID_CONSUMER_REPORT = 241
 KBD_VOICE_USAGE = 0x3E
 
 
+class _NoWinUsbDongleError(RuntimeError):
+    """Raised when no Bluetooth USB dongle has been bound to WinUSB yet."""
+
+
 @dataclass
 class RemoteState:
-    status: str = "starting"  # starting | scanning | connecting | connected | recording | always_on | paused | error
+    status: str = "starting"  # starting | unconfigured | scanning | connecting | connected | recording | always_on | paused | error
     battery_pct: Optional[int] = None
     last_error: str = ""
     frames_total: int = 0
@@ -156,7 +176,8 @@ class BleRemoteBridge:
         self._stop_event: Optional[asyncio.Event] = None
         self._reconnect_event: Optional[asyncio.Event] = None
         self._mode_change_event: Optional[asyncio.Event] = None
-        self._driver_paused_event: Optional[asyncio.Event] = None
+        self._wake_event: Optional[asyncio.Event] = None
+        self._driver_paused_sync = threading.Event()
         self._driver_pause_requested: bool = False
         self._stop_requested = False
 
@@ -181,21 +202,30 @@ class BleRemoteBridge:
                 except Exception:
                     pass
 
+    def _signal_event(self, event: Optional[asyncio.Event]) -> None:
+        if self._loop and event:
+            try:
+                self._loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+    def _notify_wake(self) -> None:
+        self._signal_event(self._wake_event)
+
     def request_stop(self) -> None:
         self._stop_requested = True
-        if self._loop and self._stop_event:
-            self._loop.call_soon_threadsafe(self._stop_event.set)
-        if self._loop and self._reconnect_event:
-            self._loop.call_soon_threadsafe(self._reconnect_event.set)
+        self._signal_event(self._stop_event)
+        self._signal_event(self._reconnect_event)
+        self._notify_wake()
 
     def request_reconnect(self) -> None:
-        if self._loop and self._reconnect_event:
-            self._loop.call_soon_threadsafe(self._reconnect_event.set)
+        self._signal_event(self._reconnect_event)
+        self._notify_wake()
 
     def apply_mic_mode(self) -> None:
         """Signal the active BLE session to apply config.mic_mode immediately."""
-        if self._loop and self._mode_change_event:
-            self._loop.call_soon_threadsafe(self._mode_change_event.set)
+        self._signal_event(self._mode_change_event)
+        self._notify_wake()
 
     def clear_bond_and_reconnect(self) -> None:
         bond_p = Path(self.config.bond_store_path)
@@ -216,26 +246,25 @@ class BleRemoteBridge:
     def pause_for_driver_change(self, timeout: float = 5.0) -> None:
         """Close USB transport cleanly before WinUSB driver takeover/restore."""
         self._driver_pause_requested = True
-        if self._driver_paused_event:
-            self._driver_paused_event.clear()
+        self._driver_paused_sync.clear()
+        self._notify_wake()
         self.request_reconnect()
-        if self._driver_paused_event:
-            # Wait briefly from caller thread for BLE loop to drop transport.
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline and not self._driver_paused_event.is_set():
-                time.sleep(0.05)
+        if self._loop is not None and not self._stop_requested:
+            self._driver_paused_sync.wait(timeout=timeout)
 
     def resume_after_driver_change(self) -> None:
         self._driver_pause_requested = False
+        self._notify_wake()
         self.request_reconnect()
 
     async def _open_usb_hci(self):
+        ensure_libusb_dll()
         moniker = (self.config.usb_moniker or "").strip()
         if not moniker:
             dongles = winusb_manager.list_bluetooth_usb_dongles()
             winusb_devs = [d for d in dongles if d.get("is_winusb") and d.get("moniker")]
             if not winusb_devs:
-                raise RuntimeError("尚未接管任何 WinUSB 蓝牙适配器，请先在「安装向导」中选择蓝牙棒并点击接管")
+                raise _NoWinUsbDongleError("尚未接管任何 WinUSB 蓝牙适配器，请先在「安装向导」中选择蓝牙棒并点击接管")
             chosen = winusb_devs[0]
             moniker = chosen["moniker"]
             self.config.usb_moniker = moniker
@@ -271,7 +300,7 @@ class BleRemoteBridge:
                 ["pnputil.exe", "/restart-device", inst],
                 capture_output=True,
                 text=True,
-                encoding="utf-8",
+                encoding="mbcs" if sys.platform == "win32" else "utf-8",
                 errors="replace",
                 timeout=20,
             )
@@ -293,32 +322,54 @@ class BleRemoteBridge:
         )
         self.logger.info("Controller ready: bd_addr=%s", bd_resp.return_parameters.bd_addr)
 
+    async def _wait_wake_or_stop(self, timeout: float) -> None:
+        assert self._stop_event is not None
+        waiters = [asyncio.create_task(self._stop_event.wait())]
+        if self._wake_event is not None:
+            waiters.append(asyncio.create_task(self._wake_event.wait()))
+        _, pending = await asyncio.wait(
+            waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        for p in pending:
+            p.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def run_forever(self, max_runtime_sec: Optional[float] = None) -> None:
+        if _BUMBLE_IMPORT_ERROR is not None:
+            raise RuntimeError("bumble is required to run BleRemoteBridge") from _BUMBLE_IMPORT_ERROR
+        ensure_libusb_dll()
         self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
         self._reconnect_event = asyncio.Event()
         self._mode_change_event = asyncio.Event()
-        self._driver_paused_event = asyncio.Event()
+        self._wake_event = asyncio.Event()
         if self._stop_requested:
             self._stop_event.set()
 
         deadline = time.monotonic() + max_runtime_sec if max_runtime_sec else None
         backoff_s = 2.0
+        logged_unconfigured = False
 
         while not self._stop_event.is_set():
             if deadline and time.monotonic() >= deadline:
                 break
             if self._driver_pause_requested:
                 self._set_state(status="paused", last_error="")
-                self._driver_paused_event.set()
-                await asyncio.sleep(0.25)
+                self._driver_paused_sync.set()
+                self._wake_event.clear()
+                if not self._driver_pause_requested or self._stop_event.is_set():
+                    continue
+                await self._wait_wake_or_stop(0.5)
                 continue
-            self._driver_paused_event.clear()
+            self._driver_paused_sync.clear()
             transport = None
             try:
-                self._set_state(status="starting", last_error="")
+                if not logged_unconfigured:
+                    self._set_state(status="starting", last_error="")
                 Path(self.config.bond_store_path).parent.mkdir(parents=True, exist_ok=True)
                 transport = await self._open_usb_hci()
+                logged_unconfigured = False
                 keystore = JsonKeyStore(namespace="misay", filename=self.config.bond_store_path)
                 device = Device.with_hci(
                     "Misay",
@@ -354,9 +405,22 @@ class BleRemoteBridge:
 
             except asyncio.CancelledError:
                 break
+            except _NoWinUsbDongleError:
+                if not logged_unconfigured:
+                    self.logger.info("No WinUSB Bluetooth dongle configured yet; waiting for Setup Wizard.")
+                    logged_unconfigured = True
+                self._set_state(status="unconfigured", last_error="")
+                if self._wake_event is not None and not self._stop_event.is_set() and not self._driver_pause_requested:
+                    self._wake_event.clear()
+                if not self._stop_event.is_set() and not self._driver_pause_requested:
+                    await self._wait_wake_or_stop(15.0)
             except Exception as exc:
+                if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and not str(exc).strip():
+                    err_text = "蓝牙控制器响应超时，正在自动重启接口…"
+                else:
+                    err_text = str(exc).strip() or type(exc).__name__
                 self.logger.error("USB-HCI controller error: %r", exc)
-                self._set_state(status="error", last_error=str(exc))
+                self._set_state(status="error", last_error=err_text)
                 if transport is not None:
                     try:
                         await transport.close()
@@ -365,10 +429,10 @@ class BleRemoteBridge:
                     transport = None
                 if not self._driver_pause_requested:
                     self._restart_dongle()
-                try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff_s)
-                except asyncio.TimeoutError:
-                    pass
+                if self._wake_event is not None and not self._stop_event.is_set() and not self._driver_pause_requested:
+                    self._wake_event.clear()
+                if not self._stop_event.is_set() and not self._driver_pause_requested:
+                    await self._wait_wake_or_stop(backoff_s)
                 backoff_s = min(10.0, backoff_s * 1.8)
             finally:
                 self.input_injector.release_all_held()
@@ -377,8 +441,8 @@ class BleRemoteBridge:
                         await transport.close()
                     except Exception:
                         pass
-                if self._driver_pause_requested and self._driver_paused_event:
-                    self._driver_paused_event.set()
+                if self._driver_pause_requested:
+                    self._driver_paused_sync.set()
 
     async def _scan_for_target(self, device: Device, deadline: Optional[float]):
         assert self._stop_event is not None and self._reconnect_event is not None
@@ -409,14 +473,22 @@ class BleRemoteBridge:
         await device.start_scanning(active=True)
         try:
             while not found_event.is_set():
+                if self._wake_event is not None:
+                    self._wake_event.clear()
                 if self._stop_event.is_set() or self._reconnect_event.is_set():
                     return None
                 if deadline and time.monotonic() >= deadline:
                     return None
-                try:
-                    await asyncio.wait_for(found_event.wait(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    continue
+                waiters = [asyncio.create_task(found_event.wait())]
+                if self._wake_event is not None:
+                    waiters.append(asyncio.create_task(self._wake_event.wait()))
+                _, pending = await asyncio.wait(
+                    waiters, timeout=0.5, return_when=asyncio.FIRST_COMPLETED
+                )
+                for p in pending:
+                    p.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
         finally:
             device.remove_listener("advertisement", on_adv)
             try:
@@ -460,9 +532,16 @@ class BleRemoteBridge:
         def on_disc(reason):
             self.logger.info("Remote disconnected: reason=%s", reason)
             disconnected_event.set()
+            if self._wake_event is not None:
+                self._wake_event.set()
 
         connection.on("disconnection", on_disc)
         self.logger.info("Connected handle=0x%04X peer=%s", connection.handle, connection.peer_address)
+
+        bg_tasks: Set[asyncio.Task] = set()
+        key_dispatch_task: Optional[asyncio.Task] = None
+        voice_state = None
+        _cancel_task = None
 
         try:
             await asyncio.sleep(0.25)
@@ -594,6 +673,12 @@ class BleRemoteBridge:
 
             key_dispatch_task = asyncio.create_task(_key_dispatch_loop())
 
+            def _spawn_task(coro) -> asyncio.Task:
+                task = asyncio.create_task(coro)
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
+                return task
+
             async def write_report4(enable: bool, reason: str) -> None:
                 if report4_char is None:
                     return
@@ -636,7 +721,7 @@ class BleRemoteBridge:
                         ):
                             await write_report4(True, reason)
 
-                voice_state["resume_task"] = asyncio.create_task(_resume())
+                voice_state["resume_task"] = _spawn_task(_resume())
 
             async def start_voice(reason: str) -> None:
                 async with voice_lock:
@@ -694,7 +779,7 @@ class BleRemoteBridge:
                 gen = voice_state["gen"]
                 preset = voice_state["preset"] or self.config.get_active_voice_preset()
                 delay = 0 if immediate else int(preset.get("tail_ms", 250))
-                voice_state["stop_task"] = asyncio.create_task(finish_voice(gen, delay, reason))
+                voice_state["stop_task"] = _spawn_task(finish_voice(gen, delay, reason))
 
             async def toggle_always_on_hotkey(reason: str) -> None:
                 async with voice_lock:
@@ -769,7 +854,7 @@ class BleRemoteBridge:
                 if mode == "toggle":
                     action = toggle_machine.on_event(kind, now)
                     if action == "start":
-                        asyncio.create_task(start_voice("toggle_on"))
+                        _spawn_task(start_voice("toggle_on"))
                     elif action == "resume_mic":
                         schedule_resume_report4(60, "toggle_keep_mic")
                     elif action == "stop":
@@ -783,7 +868,7 @@ class BleRemoteBridge:
                             return
                         voice_state["physical_down"] = True
                         voice_state["always_on_last_tap_wall"] = now
-                        asyncio.create_task(toggle_always_on_hotkey(reason))
+                        _spawn_task(toggle_always_on_hotkey(reason))
                     else:
                         if voice_state["physical_down"]:
                             voice_state["physical_down"] = False
@@ -791,7 +876,7 @@ class BleRemoteBridge:
                         elif from_report5 and (now - voice_state["always_on_last_tap_wall"]) >= 0.30:
                             # Firmware sends rid=5:00 directly when tapping voice key while streaming.
                             voice_state["always_on_last_tap_wall"] = now
-                            asyncio.create_task(toggle_always_on_hotkey("report5_00_while_streaming"))
+                            _spawn_task(toggle_always_on_hotkey("report5_00_while_streaming"))
                             schedule_resume_report4(60, "always_on_key_release_resume")
                     return
 
@@ -800,7 +885,7 @@ class BleRemoteBridge:
                     if voice_state["physical_down"]:
                         return
                     voice_state["physical_down"] = True
-                    asyncio.create_task(start_voice(reason))
+                    _spawn_task(start_voice(reason))
                 else:
                     if not voice_state["physical_down"]:
                         return
@@ -808,15 +893,20 @@ class BleRemoteBridge:
                     schedule_voice_stop(reason)
 
             def handle_audio_frame(frame: bytes) -> None:
+                if len(frame) < 2:
+                    return
                 voice_state["last_audio_wall"] = time.monotonic()
                 seq_b = frame[1]
                 prev_seq = voice_state["last_seq_byte"]
                 drops = 0
-                if prev_seq is not None and prev_seq in H2_SEQ and seq_b in H2_SEQ:
-                    step = (H2_SEQ.index(seq_b) - H2_SEQ.index(prev_seq)) % 4
-                    if step == 0:
-                        step = 4
-                    drops = step - 1
+                if prev_seq is not None:
+                    prev_idx = _H2_SEQ_INDEX.get(prev_seq)
+                    cur_idx = _H2_SEQ_INDEX.get(seq_b)
+                    if prev_idx is not None and cur_idx is not None:
+                        step = (cur_idx - prev_idx) % 4
+                        if step == 0:
+                            step = 4
+                        drops = step - 1
                 voice_state["last_seq_byte"] = seq_b
                 self.state.frames_total += 1
                 self.state.drops_total += drops
@@ -872,7 +962,11 @@ class BleRemoteBridge:
                             self._set_state(last_key_event=f"down:{tok}")
                             self._emit_raw_key(tok, True, raw.hex(" "))
                             if not self.inspect_keys and self.config.enable_key_mapping:
-                                key_queue.put_nowait(("down", tok, dict(self.config.button_mappings)))
+                                merged_mappings = {
+                                    **profile.default_button_mappings(),
+                                    **self.config.button_mappings,
+                                }
+                                key_queue.put_nowait(("down", tok, merged_mappings))
                         for tok in sorted(released):
                             if self.config.log_raw_keys or self.inspect_keys:
                                 self.logger.info("KEY_UP   %s", tok)
@@ -920,12 +1014,32 @@ class BleRemoteBridge:
                 and not self._stop_event.is_set()
                 and not self._reconnect_event.is_set()
             ):
+                if self._wake_event is not None:
+                    self._wake_event.clear()
+                if (
+                    disconnected_event.is_set()
+                    or self._stop_event.is_set()
+                    or self._reconnect_event.is_set()
+                ):
+                    break
                 if deadline and time.monotonic() >= deadline:
                     break
                 if self._mode_change_event is not None and self._mode_change_event.is_set():
                     self._mode_change_event.clear()
                     await sync_mic_mode()
-                await asyncio.sleep(0.5)
+                if self._wake_event is not None:
+                    try:
+                        await asyncio.wait_for(self._wake_event.wait(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(0.5)
+                if (
+                    disconnected_event.is_set()
+                    or self._stop_event.is_set()
+                    or self._reconnect_event.is_set()
+                ):
+                    break
                 now = time.monotonic()
                 if voice_state["always_on"]:
                     last_aud = voice_state["last_audio_wall"]
@@ -968,12 +1082,17 @@ class BleRemoteBridge:
                 voice_state["always_on"] = False
                 voice_state["always_on_hotkey"] = False
         finally:
-            if "key_dispatch_task" in locals():
-                key_dispatch_task.cancel()
-                try:
-                    await key_dispatch_task
-                except asyncio.CancelledError:
-                    pass
+            if voice_state is not None and _cancel_task is not None:
+                _cancel_task("stop_task")
+                _cancel_task("resume_task")
+            tasks_to_cancel = list(bg_tasks)
+            if key_dispatch_task is not None and not key_dispatch_task.done():
+                tasks_to_cancel.append(key_dispatch_task)
+            for t in tasks_to_cancel:
+                if not t.done():
+                    t.cancel()
+            if tasks_to_cancel:
+                await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
             self.input_injector.release_all_held()
             if not disconnected_event.is_set():
                 try:

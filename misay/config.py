@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_CONFIG_LOCK = threading.Lock()
 
 from misay.paths import (
     get_bond_store_path,
@@ -149,6 +153,28 @@ class MisayConfig:
         return preset
 
 
+def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
+    if isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def _clamp_optional_int(val: Any, default: Optional[int], lo: int, hi: int) -> Optional[int]:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return default
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
 def load_config(path: Optional[Path] = None) -> MisayConfig:
     target = path if path is not None else get_config_path()
     cfg = MisayConfig()
@@ -156,7 +182,16 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
         save_config(cfg, target)
         return cfg
 
-    raw = json.loads(target.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        try:
+            shutil.copy2(target, target.with_suffix(".corrupt.json"))
+        except OSError:
+            pass
+        return cfg
+    except OSError:
+        return cfg
     if not isinstance(raw, dict):
         return cfg
 
@@ -165,24 +200,34 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
         "usb_moniker",
         "dongle_instance_id",
         "audio_device_substring",
-        "audio_gain",
-        "voice_preset",
-        "voice_tail_ms",
-        "mic_mode",
-        "toggle_max_seconds",
-        "custom_voice",
-        "enable_key_mapping",
-        "max_voice_seconds",
-        "log_raw_keys",
-        "setup_completed",
         "firmware_path",
         "bond_store_path",
     ):
-        if field_name in raw:
+        if field_name in raw and isinstance(raw[field_name], str):
             setattr(cfg, field_name, raw[field_name])
 
-    if cfg.mic_mode not in MIC_MODES:
-        cfg.mic_mode = "hold"
+    if "custom_voice" in raw and (raw["custom_voice"] is None or isinstance(raw["custom_voice"], dict)):
+        cfg.custom_voice = raw["custom_voice"]
+
+    if "audio_gain" in raw:
+        cfg.audio_gain = _clamp_float(raw["audio_gain"], cfg.audio_gain, 0.2, 4.0)
+    if "toggle_max_seconds" in raw:
+        cfg.toggle_max_seconds = _clamp_float(raw["toggle_max_seconds"], cfg.toggle_max_seconds, 30.0, 3600.0)
+    if "max_voice_seconds" in raw:
+        cfg.max_voice_seconds = _clamp_float(raw["max_voice_seconds"], cfg.max_voice_seconds, 5.0, 600.0)
+    if "voice_tail_ms" in raw:
+        cfg.voice_tail_ms = _clamp_optional_int(raw["voice_tail_ms"], cfg.voice_tail_ms, 0, 2000)
+
+    if "voice_preset" in raw:
+        vp = raw["voice_preset"]
+        cfg.voice_preset = vp if isinstance(vp, str) and (vp in VOICE_PRESETS or vp == "custom") else "win_h"
+    if "mic_mode" in raw:
+        mm = raw["mic_mode"]
+        cfg.mic_mode = mm if isinstance(mm, str) and mm in MIC_MODES else "hold"
+
+    for bool_field in ("enable_key_mapping", "log_raw_keys", "setup_completed"):
+        if bool_field in raw:
+            setattr(cfg, bool_field, bool(raw[bool_field]))
 
     # Ensure firmware_path stays valid if an old path was moved during packaging/upgrade.
     if not cfg.firmware_path or not Path(cfg.firmware_path).exists():
@@ -200,8 +245,13 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
 
 def save_config(cfg: MisayConfig, path: Optional[Path] = None) -> None:
     target = path if path is not None else get_config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.with_suffix(".tmp")
-    payload = json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
-    tmp_path.write_text(payload + "\n", encoding="utf-8")
-    os.replace(tmp_path, target)
+    with _CONFIG_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        payload = json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
+        try:
+            tmp_path.write_text(payload + "\n", encoding="utf-8")
+            os.replace(tmp_path, target)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise

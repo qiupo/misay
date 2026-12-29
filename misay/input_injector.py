@@ -228,7 +228,7 @@ def classify_button_behavior(keys: List[str]) -> ButtonBehavior:
                 delay_s=0.35,
                 interval_s=0.06,
                 badge="长按连发",
-                detail="短按移动一步，长按 0.35 秒后持续连续移动/滚动（保持按下状态，兼容视频长按倍速）",
+                detail="短按移动一步，长按 0.35 秒后持续连续移动/滚动",
             )
         if k in EDIT_REPEAT_KEYS:
             return ButtonBehavior(

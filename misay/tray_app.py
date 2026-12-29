@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from PIL import Image, ImageDraw
-import pystray
+
+if TYPE_CHECKING:
+    import pystray
+else:
+    try:
+        import pystray  # type: ignore[import-not-found]
+    except ImportError:
+        pystray = None  # type: ignore[assignment]
 
 from misay.audio_bridge import VirtualMicBridge
 from misay.ble_remote import BleRemoteBridge, RemoteState
@@ -30,6 +37,7 @@ def _make_tray_icon(status: str) -> Image.Image:
         "connecting": "#3b82f6",
         "scanning": "#64748b",
         "starting": "#64748b",
+        "unconfigured": "#64748b",
     }
     bg = palette.get(status, "#64748b")
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -44,6 +52,7 @@ def _make_tray_icon(status: str) -> Image.Image:
 
 _STATUS_LABELS = {
     "starting": "正在启动蓝牙桥接",
+    "unconfigured": "待完成安装向导",
     "scanning": "等待遥控器唤醒",
     "connecting": "正在连接遥控器",
     "connected": "已连接",
@@ -66,6 +75,8 @@ class MisayTrayApp:
         on_config_changed: Optional[Callable[[], None]] = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
+        if pystray is None:
+            raise RuntimeError("pystray is required for tray mode")
         self.config = config
         self.audio_bridge = audio_bridge
         self.ble_bridge = ble_bridge
@@ -77,7 +88,7 @@ class MisayTrayApp:
 
         self._icons = {
             s: _make_tray_icon(s)
-            for s in ("starting", "scanning", "connecting", "connected", "recording", "always_on", "paused", "error")
+            for s in ("starting", "unconfigured", "scanning", "connecting", "connected", "recording", "always_on", "paused", "error")
         }
         self._last_status = "starting"
         self._last_battery: Optional[int] = None
@@ -90,6 +101,9 @@ class MisayTrayApp:
             "Misay 小米遥控器语音桥",
             menu=self._build_menu(),
         )
+
+    def set_audio_bridge(self, bridge: Optional[VirtualMicBridge]) -> None:
+        self.audio_bridge = bridge
 
     def _status_text(self, _item=None) -> str:
         st = self.ble_bridge.state

@@ -77,8 +77,11 @@ class TestAudioBridge(unittest.TestCase):
         if capture is None:
             self.skipTest("direct_capture.jsonl not found")
 
+        from misay.audio_bridge import av
+
+        if av is None:
+            self.skipTest("PyAV not installed")
         dec = MsbcDecoder()
-        import av
 
         resampler = av.AudioResampler(format="s16", layout="mono", rate=48000)
         decoded_16k = []
@@ -140,8 +143,6 @@ class TestInputInjector(unittest.TestCase):
         self.assertEqual(inp_ralt.u.ki.wScan, 0x38)
         self.assertTrue(inp_ralt.u.ki.dwFlags & KEYEVENTF_EXTENDEDKEY)
         self.assertFalse(inp_ralt.u.ki.dwFlags & KEYEVENTF_SCANCODE)
-
-        self.assertNotEqual(NO_WINDOW, 0)
 
         self.assertNotEqual(NO_WINDOW, 0)
 

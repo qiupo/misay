@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from misay import REPO_BRANCH, REPO_RAW_BASE, REPO_URL, __version__, vbcable_manager, winusb_manager
-from misay.paths import get_log_path, get_user_plugins_dir, is_frozen
+from misay.paths import get_log_path, get_user_plugins_dir, is_frozen, read_log_tail
 from misay.plugins.loader import describe_plugins
 from misay.proc_utils import run_hidden
 
@@ -49,6 +49,18 @@ def _list_driverstore_bt_firmware() -> List[Dict[str, Any]]:
 
 
 def _list_audio_endpoints_summary() -> List[str]:
+    if sys.platform == "win32":
+        try:
+            from misay import audio_policy
+
+            rows: List[str] = []
+            for label, flow in (("Render", audio_policy.E_RENDER), ("Capture", audio_policy.E_CAPTURE)):
+                for _eid, name in audio_policy.list_active_endpoints(flow):
+                    rows.append(f"[{label}] {name}")
+            if rows:
+                return rows[:32]
+        except Exception:
+            pass
     try:
         import sounddevice as sd
 
@@ -64,21 +76,19 @@ def _list_audio_endpoints_summary() -> List[str]:
                     )
         return rows[:24]
     except Exception as exc:
-        return [f"(sounddevice query failed: {exc!r})"]
+        return [f"(audio query failed: {exc!r})"]
 
 
 def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
     from misay.rtk_v2_firmware import get_firmware_cache_status
 
     dongles = winusb_manager.list_bluetooth_usb_dongles()
+    environment = winusb_manager.inspect_system_environment()
     vbcable = vbcable_manager.get_vbcable_status()
     cached_firmware = get_firmware_cache_status()
     plugins = describe_plugins()
     log_path = get_log_path()
-    log_tail: List[str] = []
-    if log_path.exists():
-        raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-35:]
-        log_tail = [redact_text(line) for line in raw_lines]
+    log_tail = [redact_text(line) for line in read_log_tail(log_path, max_lines=35)]
 
     return {
         "misay_version": __version__,
@@ -87,6 +97,7 @@ def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
         "frozen": is_frozen(),
         "os": platform.platform(),
         "python": platform.python_version(),
+        "environment": environment,
         "config": {
             "usb_moniker": config.usb_moniker,
             "dongle_instance_id": config.dongle_instance_id,
@@ -152,6 +163,7 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
         "## 1. 环境概览",
         f"- Misay 版本: `{diag['misay_version']}` (frozen={diag['frozen']})",
         f"- 操作系统: `{diag['os']}`",
+        f"- 设备形态与权限: `{json.dumps(diag.get('environment') or {}, ensure_ascii=False)}`",
         f"- Python: `{diag['python']}`",
         f"- 当前配置: `{json.dumps(diag['config'], ensure_ascii=False)}`",
         f"- 蓝牙状态: `{json.dumps(diag['ble_state'], ensure_ascii=False)}`",
@@ -166,7 +178,8 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
             lines.append(
                 f"- `{d.get('instance_id')}` | VID:PID=`{d.get('vid')}:{d.get('pid')}` | "
                 f"Name=`{d.get('name')}` | INF=`{d.get('inf')}` | SVC=`{d.get('service')}` | "
-                f"WinUSB=`{d.get('is_winusb')}` | Hint=`{d.get('chip_hint', '')}`"
+                f"WinUSB=`{d.get('is_winusb')}` | Tier=`{d.get('support_tier', '')}` | "
+                f"Builtin=`{d.get('is_builtin_likely')}` | Hint=`{d.get('chip_hint', '')}`"
             )
 
     lines.extend(["", "## 3. DriverStore 与本地缓存蓝牙固件（仅文件名与大小）"])

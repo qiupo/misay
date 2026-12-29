@@ -45,27 +45,106 @@ _EXCLUDED_NAME_TOKENS = ("wi-fi", "wifi", "wlan", "802.11", "wireless lan", "eth
 # Reliable Realtek USB Bluetooth VID:PIDs (excluding network/Wi-Fi interfaces).
 _RECOMMENDED_VID_PIDS = {
     ("0BDA", "B851"): "Realtek RTL8851BU（实测 0 丢帧推荐）",
+    ("0BDA", "B85B"): "Realtek RTL8852BU（推荐）",
+    ("0BDA", "B85C"): "Realtek RTL8852BU（推荐）",
     ("0BDA", "8771"): "Realtek RTL8761BU（推荐）",
+    ("0BDA", "877B"): "Realtek RTL8761BU（推荐）",
     ("0BDA", "A725"): "Realtek RTL8761B/BW（推荐）",
+    ("0BDA", "C820"): "Realtek RTL8821C（兼容）",
+    ("0BDA", "C821"): "Realtek RTL8821C（兼容）",
+    ("0BDA", "C82C"): "Realtek RTL8822CU（兼容）",
     ("2357", "0604"): "TP-Link UB500 / RTL8761BU（推荐）",
     ("0B05", "190E"): "ASUS USB-BT500 / RTL8761BU（推荐）",
     ("2B89", "8761"): "绿联 / Realtek RTL8761B（推荐）",
+    ("13D3", "3558"): "Realtek RTL8822CU（常见内置）",
+    ("13D3", "3563"): "Realtek RTL8852BU（常见内置）",
+    ("04CA", "4006"): "Realtek RTL8852BU（常见内置）",
+}
+
+_INTEL_MODELS = {
+    "0025": "Intel Wireless-AC 9260",
+    "0026": "Intel Wi-Fi 6 AX201",
+    "0029": "Intel Wi-Fi 6 AX200",
+    "0032": "Intel Wi-Fi 6E AX210",
+    "0033": "Intel Wi-Fi 6E AX211",
+    "0036": "Intel Wi-Fi 7 BE200",
+    "0A2B": "Intel Wireless-AC 8265",
+    "0AAA": "Intel Wireless-AC 9560",
 }
 
 
-def _chip_hint(vid: str, pid: str, name: str) -> Tuple[bool, str]:
+def _classify_bt_adapter(
+    vid: str, pid: str, name: str, removable: Optional[bool] = None, status: str = "OK"
+) -> Dict:
     vu, pu = vid.upper(), pid.upper()
-    if (vu, pu) in _RECOMMENDED_VID_PIDS:
-        return True, _RECOMMENDED_VID_PIDS[(vu, pu)]
-    if vu == "0BDA":
-        return True, "Realtek 瑞昱（推荐）"
-    if (vu, pu) == ("0A12", "0001"):
-        return False, "CSR 4.0（山寨克隆多，不推荐）"
-    if vu in ("10D7", "33FA"):
-        return False, "低价国产免驱方案（兼容性一般）"
-    if vu == "8087":
-        return False, "Intel 蓝牙（独占会停用系统蓝牙）"
-    return False, "通用 USB 蓝牙"
+    name_l = (name or "").lower()
+    is_builtin = (
+        removable is False
+        or vu in ("8087", "0E8D", "0CF3", "0489", "0A5C", "413C")
+        or (vu, pu) in (("13D3", "3558"), ("13D3", "3563"), ("04CA", "4006"))
+        or any(tok in name_l for tok in ("intel", "mediatek", "qualcomm", "atheros", "killer", "broadcom"))
+    )
+
+    caution = ""
+    if (vu, pu) == ("0BDA", "B851"):
+        is_rec, tier, hint = True, "recommended", _RECOMMENDED_VID_PIDS[(vu, pu)]
+    elif (vu, pu) in _RECOMMENDED_VID_PIDS:
+        hint = _RECOMMENDED_VID_PIDS[(vu, pu)]
+        if is_builtin and removable is False:
+            is_rec, tier = False, "caution"
+            caution = "检测到可能是电脑内置蓝牙，接管后系统原有蓝牙外设会断开（不影响 Wi-Fi）。"
+        else:
+            is_rec, tier = True, "recommended"
+    elif vu == "0BDA":
+        if is_builtin and removable is False:
+            is_rec, tier, hint = False, "caution", "Realtek 内置蓝牙（兼容）"
+            caution = "检测到可能是电脑内置蓝牙，接管后系统原有蓝牙外设会断开（不影响 Wi-Fi）。"
+        else:
+            is_rec, tier, hint = True, "recommended", "Realtek 瑞昱（推荐）"
+    elif vu == "8087":
+        model = _INTEL_MODELS.get(pu, "Intel 内置蓝牙")
+        is_rec, tier, hint = False, "caution", f"{model}（接管会停用系统蓝牙）"
+        caution = "接管电脑内置 Intel 蓝牙后，系统蓝牙耳机/键鼠会暂时断开（不影响 Wi-Fi）；建议平时常备独立 USB 蓝牙棒。"
+    elif vu == "0E8D" or (vu == "13D3" and any(k in name_l for k in ("mediatek", "mt79", "rz6"))):
+        is_rec, tier, hint = False, "caution", "MediaTek / 联发科蓝牙（兼容待验证）"
+        caution = "联发科内置蓝牙接管后可能停用系统蓝牙，且不同批次固件存在差异；失败可一键恢复原厂驱动。"
+    elif vu in ("0CF3", "0489", "04CA"):
+        is_rec, tier, hint = False, "caution", "Qualcomm / Atheros 蓝牙（兼容待验证）"
+        caution = "高通蓝牙在独占模式下可能需要专用固件，如连接不稳定建议改用独立 Realtek USB 蓝牙棒。"
+    elif vu in ("0A5C", "413C"):
+        is_rec, tier, hint = False, "caution", "Broadcom / 博通蓝牙（兼容待验证）"
+        caution = "博通蓝牙独占后系统蓝牙外设会断开；建议使用独立 Realtek USB 蓝牙棒获得最佳稳定性。"
+    elif (vu, pu) == ("0A12", "0001"):
+        is_rec, tier, hint = False, "not_recommended", "CSR 4.0（山寨克隆多，不推荐）"
+        caution = "市面 CSR 4.0 克隆芯片极多，易出现 Reset 超时或无法配对，建议更换 Realtek RTL8761B/8851B 蓝牙棒。"
+    elif vu in ("10D7", "33FA", "258A"):
+        is_rec, tier, hint = False, "not_recommended", "低价免驱方案（兼容性一般）"
+        caution = "部分低价免驱蓝牙棒存在非标准 HCI 行为，可能出现断连或无声。"
+    else:
+        is_rec = False
+        tier = "caution" if is_builtin else "compatible"
+        hint = "电脑内置蓝牙" if is_builtin else "通用 USB 蓝牙"
+        if is_builtin:
+            caution = "接管电脑内置蓝牙会停用 Windows 系统蓝牙，原有蓝牙外设会断开。"
+
+    is_disabled = (status or "").strip().lower() not in ("ok", "")
+    if is_disabled:
+        disabled_msg = f"当前设备状态为 {status}，请先在设备管理器中启用该蓝牙设备。"
+        caution = f"{disabled_msg} {caution}".strip()
+
+    return {
+        "is_recommended": is_rec,
+        "chip_hint": hint,
+        "is_builtin_likely": is_builtin,
+        "support_tier": tier,
+        "caution_reason": caution,
+        "is_disabled": is_disabled,
+    }
+
+
+def _chip_hint(vid: str, pid: str, name: str) -> Tuple[bool, str]:
+    meta = _classify_bt_adapter(vid, pid, name)
+    return meta["is_recommended"], meta["chip_hint"]
 
 
 class _GUID(Structure):
@@ -218,7 +297,8 @@ def _find_interface_paths(guid_str: str, instance_id: str) -> List[str]:
             if req.value == 0:
                 continue
             buf = create_string_buffer(req.value)
-            ctypes.memmove(buf, bytes([8, 0, 0, 0]), 4)
+            cb_size = 8 if sizeof(c_void_p) == 8 else 6
+            ctypes.memmove(buf, cb_size.to_bytes(4, "little"), 4)
             if setupapi.SetupDiGetDeviceInterfaceDetailW(hdev, byref(did), buf, req.value, byref(req), None):
                 path = ctypes.wstring_at(ctypes.addressof(buf) + 4)
                 pl = path.lower()
@@ -282,15 +362,32 @@ $items = Get-PnpDevice -PresentOnly | Where-Object {
         ($_.Class -eq 'USBDevice' -and $_.FriendlyName -like '*Radio*')
     )
 } | ForEach-Object {
-    $inf = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction SilentlyContinue).Data
-    $svc = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
+    $inst = $_.InstanceId
+    $inf = (Get-PnpDeviceProperty -InstanceId $inst -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction SilentlyContinue).Data
+    $svc = (Get-PnpDeviceProperty -InstanceId $inst -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
+    $caps = (Get-PnpDeviceProperty -InstanceId $inst -KeyName DEVPKEY_Device_Capabilities -ErrorAction SilentlyContinue).Data
+    $rem = $null
+    if ($null -ne $caps -and (([int]$caps -band 4) -ne 0)) {
+        $rem = $true
+    } else {
+        $parent = (Get-PnpDeviceProperty -InstanceId $inst -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data
+        if ($parent -and $parent -like 'USB\*') {
+            $pcaps = (Get-PnpDeviceProperty -InstanceId $parent -KeyName DEVPKEY_Device_Capabilities -ErrorAction SilentlyContinue).Data
+            if ($null -ne $pcaps -and ([int]$pcaps -gt 0)) {
+                $rem = (([int]$pcaps -band 4) -ne 0)
+            }
+        } elseif ($null -ne $caps -and ([int]$caps -gt 0)) {
+            $rem = $false
+        }
+    }
     [PSCustomObject]@{
-        instance_id = $_.InstanceId
+        instance_id = $inst
         dev_class = [string]$_.Class
         status = [string]$_.Status
         name = [string]$_.FriendlyName
         inf = [string]$inf
         service = [string]$svc
+        removable = $rem
     }
 }
 @($items) | ConvertTo-Json -Compress
@@ -319,6 +416,9 @@ $items = Get-PnpDevice -PresentOnly | Where-Object {
         name = str(row.get("name", ""))
         svc = str(row.get("service", ""))
         inf = str(row.get("inf", ""))
+        status = str(row.get("status", ""))
+        rem_raw = row.get("removable", None)
+        removable: Optional[bool] = rem_raw if isinstance(rem_raw, bool) else None
         if not _is_safe_bt_candidate(inst, dev_class, name, svc, inf):
             continue
         m = _VID_PID_RE.search(inst)
@@ -330,7 +430,7 @@ $items = Get-PnpDevice -PresentOnly | Where-Object {
         open_ok = False
         if paths:
             open_ok, _ = _verify_open_rw(paths[0])
-        is_rec, hint = _chip_hint(vid, pid, name)
+        meta = _classify_bt_adapter(vid, pid, name, removable=removable, status=status)
         out.append(
             {
                 "instance_id": inst,
@@ -339,17 +439,171 @@ $items = Get-PnpDevice -PresentOnly | Where-Object {
                 "moniker": f"usb:{vid}:{pid}" if vid and pid else "",
                 "name": name or inst,
                 "dev_class": dev_class,
-                "status": str(row.get("status", "")),
+                "status": status,
                 "inf": inf,
                 "service": svc,
                 "is_winusb": is_winusb,
                 "open_rw_ok": open_ok,
-                "is_recommended": is_rec,
-                "chip_hint": hint,
+                "removable": removable,
+                **meta,
             }
         )
-    out.sort(key=lambda d: (not d["is_recommended"], not d["is_winusb"], d["name"]))
+    tier_rank = {"recommended": 0, "compatible": 1, "caution": 2, "not_recommended": 3}
+    out.sort(
+        key=lambda d: (
+            not d["is_winusb"],
+            tier_rank.get(d.get("support_tier", "compatible"), 2),
+            bool(d.get("is_builtin_likely")),
+            d["name"],
+        )
+    )
     return out
+
+
+def _check_mic_privacy_ok() -> bool:
+    if sys.platform != "win32":
+        return True
+    import winreg
+
+    for sub in (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+    ):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub, 0, winreg.KEY_QUERY_VALUE) as k:
+                val, _ = winreg.QueryValueEx(k, "Value")
+                if str(val).strip().lower() == "deny":
+                    return False
+        except OSError:
+            continue
+    return True
+
+
+def _check_webview2_installed() -> bool:
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    keys = (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+    )
+    for root, sub in keys:
+        try:
+            with winreg.OpenKey(root, sub, 0, winreg.KEY_QUERY_VALUE) as k:
+                pv, _ = winreg.QueryValueEx(k, "pv")
+                if str(pv).strip() and str(pv).strip() != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def inspect_system_environment() -> Dict:
+    """Detect Windows 10/11, desktop vs laptop, admin/privacy status, and non-USB BT adapters."""
+    if sys.platform != "win32":
+        return {
+            "os_name": sys.platform,
+            "os_build": 0,
+            "os_caption": sys.platform,
+            "form_factor": "desktop",
+            "is_admin": False,
+            "webview2_installed": False,
+            "mic_privacy_ok": True,
+            "non_usb_bluetooth": [],
+            "paired_bt_devices_count": 0,
+        }
+
+    is_admin = False
+    try:
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    ps = r"""
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+$enc = Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue
+$chassis = @($enc.ChassisTypes | ForEach-Object { [int]$_ })
+$batCount = (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Measure-Object).Count
+$nonUsbBt = @(Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+    $_.InstanceId -notlike 'USB\*' -and
+    $_.InstanceId -notlike 'BTH\*' -and
+    $_.InstanceId -notlike 'BTHENUM\*' -and
+    $_.InstanceId -notlike 'BTHLE*' -and
+    $_.FriendlyName -notlike '*Enumerator*' -and
+    $_.FriendlyName -notlike '*Generic Attribute*' -and
+    $_.FriendlyName -notlike '*RFCOMM*' -and
+    $_.FriendlyName -notlike '*Avrcp*' -and
+    $_.FriendlyName -notlike '*Device Information*' -and
+    $_.FriendlyName -notlike '*Protocol TDI*'
+} | ForEach-Object {
+    [PSCustomObject]@{ name = [string]$_.FriendlyName; instance_id = [string]$_.InstanceId; status = [string]$_.Status }
+})
+$pairedCount = (Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+    ($_.InstanceId -like 'BTHENUM\DEV_*' -or $_.InstanceId -like 'BTHLE\DEV_*') -and
+    ($_.InstanceId -notlike '*VID&012717_PID&32B8*')
+} | Measure-Object).Count
+[PSCustomObject]@{
+    caption = [string]$os.Caption
+    build = [int]([string]$os.BuildNumber)
+    chassis = $chassis
+    battery_count = $batCount
+    non_usb_bluetooth = $nonUsbBt
+    paired_bt_devices_count = $pairedCount
+} | ConvertTo-Json -Compress -Depth 4
+"""
+    caption = "Windows"
+    build = 0
+    form_factor = "desktop"
+    non_usb_bt: List[Dict[str, str]] = []
+    paired_count = 0
+    try:
+        res = run_hidden(
+            ["powershell.exe", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=12,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout.strip())
+            caption = str(data.get("caption") or "Windows")
+            build = int(data.get("build") or 0)
+            chassis = set(int(c) for c in (data.get("chassis") or []))
+            laptop_types = {8, 9, 10, 11, 14, 30, 31, 32}
+            if int(data.get("battery_count") or 0) > 0 or bool(chassis & laptop_types):
+                form_factor = "laptop"
+            raw_non_usb = data.get("non_usb_bluetooth") or []
+            if isinstance(raw_non_usb, dict):
+                raw_non_usb = [raw_non_usb]
+            non_usb_bt = [
+                {
+                    "name": str(x.get("name", "")),
+                    "instance_id": str(x.get("instance_id", "")),
+                    "status": str(x.get("status", "")),
+                }
+                for x in raw_non_usb
+                if isinstance(x, dict)
+            ]
+            paired_count = int(data.get("paired_bt_devices_count") or 0)
+    except Exception:
+        pass
+
+    os_name = "Windows 11" if build >= 22000 else ("Windows 10" if build >= 10240 else "Windows")
+    return {
+        "os_name": os_name,
+        "os_build": build,
+        "os_caption": caption,
+        "form_factor": form_factor,
+        "is_admin": is_admin,
+        "webview2_installed": _check_webview2_installed(),
+        "mic_privacy_ok": _check_mic_privacy_ok(),
+        "non_usb_bluetooth": non_usb_bt,
+        "paired_bt_devices_count": paired_count,
+    }
 
 
 def _get_setup_dlls():
@@ -557,7 +811,12 @@ def restore_dongle(instance_id: str, progress_cb=None) -> Dict:
                 continue
             low_inf = det.InfFileName.lower()
             low_sec = det.SectionName.lower()
-            if (low_inf.endswith(".inf") and "oem" in low_inf and ("bth" in low_sec or "bluetooth" in di.Description.lower())) or low_sec == "rsbthfilter":
+            low_desc = (di.Description or "").lower()
+            is_vendor_bt = low_inf.endswith(".inf") and "oem" in low_inf and any(
+                tok in low_sec or tok in low_desc or tok in low_inf
+                for tok in ("bth", "bluetooth", "rsbthfilter", "rtk", "ibtusb", "mtkbt", "qcbt", "qca", "bcbt")
+            )
+            if is_vendor_bt or low_sec == "rsbthfilter":
                 chosen_oem = di
             elif low_inf.endswith("bth.inf"):
                 chosen_bth = di

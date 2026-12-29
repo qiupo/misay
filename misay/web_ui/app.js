@@ -2,14 +2,40 @@
   const qs = new URLSearchParams(window.location.search);
   const TOKEN = qs.get("token") || "";
 
+  // Theme init & toggle (system default unless explicitly overridden)
+  const THEME_KEY = "misay.theme";
+  function applyTheme(pref) {
+    if (pref === "light" || pref === "dark") {
+      document.documentElement.setAttribute("data-theme", pref);
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+  }
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved) applyTheme(saved);
+  } catch {}
+
+  document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const isCurrentlyDark = cur ? cur === "dark" : sysDark;
+    const next = isCurrentlyDark ? "light" : "dark";
+    applyTheme(next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {}
+  });
+
   const STATUS_TEXT = {
-    starting: "正在启动蓝牙…",
+    starting: "正在初始化蓝牙",
+    unconfigured: "待完成安装向导",
     scanning: "等待遥控器唤醒",
-    connecting: "正在连接…",
+    connecting: "正在连接遥控器",
     connected: "已连接",
     recording: "正在语音输入",
-    always_on: "麦克风常开收音中",
-    paused: "已暂停（维护中）",
+    always_on: "常开收音中",
+    paused: "维护中已暂停",
     error: "适配器异常",
   };
 
@@ -156,12 +182,20 @@
     return null;
   }
 
+  const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
+
   let appState = null;
-  let recordingTarget = null; // { type: "mapping", token } | { type: "custom_voice" }
+  let recordingTarget = null;
   let recordedCombo = [];
   let customDraftKeys = [];
   let lastRawToken = null;
   let pendingConfirm = null;
+  let activeEventSource = null;
+  let reconnectTimer = null;
+  let reconnectDelayMs = 1000;
+  let userPickedStep = false;
+  let expandedStep = 1;
+  let stepDoneSnapshot = { 1: false, 2: false, 3: false };
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -183,13 +217,19 @@
     if (live) live.textContent = message;
     const el = document.createElement("div");
     el.className = "toast";
-    el.innerHTML = `<span></span><button type="button" class="toast-close" aria-label="关闭通知">×</button>`;
-    el.querySelector("span").textContent = message;
-    el.querySelector(".toast-close").addEventListener("click", () => el.remove());
+    const span = document.createElement("span");
+    span.textContent = message;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "toast-close";
+    closeBtn.setAttribute("aria-label", "关闭通知");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => el.remove());
+    el.append(span, closeBtn);
     region.appendChild(el);
     setTimeout(() => {
       if (el.isConnected && !el.contains(document.activeElement)) el.remove();
-    }, 4200);
+    }, 4500);
   }
 
   function askConfirm(title, desc, okLabel = "确认") {
@@ -239,8 +279,57 @@
     });
   });
 
+  // Stepper expand/collapse control
+  function setExpandedStep(stepNum, manual = false) {
+    expandedStep = stepNum;
+    if (manual) userPickedStep = true;
+    for (let i = 1; i <= 3; i++) {
+      const card = document.getElementById(`wizard-card-${i}`);
+      const body = document.getElementById(`wiz-body-${i}`);
+      const headBtn = card?.querySelector("[data-toggle-step]");
+      const pill = document.getElementById(`stepper-${i}`);
+      const isOpen = i === stepNum;
+      if (card) card.setAttribute("data-expanded", String(isOpen));
+      if (body) body.hidden = !isOpen;
+      if (headBtn) headBtn.setAttribute("aria-expanded", String(isOpen));
+      if (pill) {
+        if (isOpen) pill.setAttribute("aria-current", "step");
+        else pill.removeAttribute("aria-current");
+      }
+    }
+  }
+
+  document.querySelectorAll("[data-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const n = Number(btn.dataset.step);
+      setExpandedStep(n, true);
+      const card = document.getElementById(`wizard-card-${n}`);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  });
+
+  document.querySelectorAll("[data-toggle-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const n = Number(btn.dataset.toggleStep);
+      const isOpen = document.getElementById(`wizard-card-${n}`)?.getAttribute("data-expanded") === "true";
+      if (isOpen) {
+        // Collapse softly while keeping stepper clear
+        document.getElementById(`wizard-card-${n}`).setAttribute("data-expanded", "false");
+        document.getElementById(`wiz-body-${n}`).hidden = true;
+        btn.setAttribute("aria-expanded", "false");
+        userPickedStep = true;
+      } else {
+        setExpandedStep(n, true);
+      }
+    });
+  });
+
+  document.getElementById("btn-go-setup")?.addEventListener("click", () => selectTab(document.getElementById("tab-setup")));
+  document.getElementById("btn-complete-go-voice")?.addEventListener("click", () => selectTab(document.getElementById("tab-voice")));
+  document.getElementById("btn-complete-test-mic")?.addEventListener("click", () => document.getElementById("btn-test-tone").click());
+
   function renderKbdGroup(container, keys) {
-    container.innerHTML = "";
+    container.replaceChildren();
     if (!keys || keys.length === 0) {
       const s = document.createElement("span");
       s.className = "muted-text";
@@ -272,16 +361,20 @@
     if (!appState || !appState.mic_modes) return;
     const grid = document.getElementById("mic-mode-grid");
     if (!grid) return;
-    grid.innerHTML = "";
+    grid.replaceChildren();
     const cur = appState.config.mic_mode || "hold";
     Object.entries(appState.mic_modes).forEach(([key, meta]) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "preset-card";
       btn.setAttribute("aria-pressed", String(cur === key));
-      btn.innerHTML = `<span class="preset-name"></span><span class="preset-desc"></span>`;
-      btn.querySelector(".preset-name").textContent = meta.label || key;
-      btn.querySelector(".preset-desc").textContent = meta.desc || "";
+      const name = document.createElement("span");
+      name.className = "preset-name";
+      name.textContent = meta.label || key;
+      const desc = document.createElement("span");
+      desc.className = "preset-desc";
+      desc.textContent = meta.desc || "";
+      btn.append(name, desc);
       btn.addEventListener("click", async () => {
         try {
           await api("/api/config", { method: "POST", body: JSON.stringify({ mic_mode: key }) });
@@ -299,18 +392,28 @@
   function renderPresets() {
     if (!appState || !appState.presets) return;
     const grid = document.getElementById("preset-grid");
-    grid.innerHTML = "";
+    grid.replaceChildren();
     const cur = appState.config.voice_preset;
     Object.entries(appState.presets).forEach(([key, meta]) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "preset-card";
       btn.setAttribute("aria-pressed", String(cur === key));
-      const modeDesc = meta.mode === "audio_only" ? "不发送快捷键" : (meta.mode === "tap" ? "点按切换" : "按住触发");
-      const keyDesc = (meta.keys || []).map((k) => KEY_DISPLAY[k] || k.toUpperCase()).join("+");
-      btn.innerHTML = `<span class="preset-name"></span><span class="preset-desc"></span>`;
-      btn.querySelector(".preset-name").textContent = meta.short_label || meta.label;
-      btn.querySelector(".preset-desc").textContent = keyDesc ? `${keyDesc} · ${modeDesc}` : modeDesc;
+      const name = document.createElement("span");
+      name.className = "preset-name";
+      name.textContent = meta.short_label || meta.label;
+      const desc = document.createElement("span");
+      desc.className = "preset-desc";
+      desc.textContent = meta.mode === "audio_only"
+        ? "仅输出音频，不发送快捷键"
+        : (meta.mode === "tap" ? "点按切换触发" : "按住持续触发");
+      btn.append(name, desc);
+      if (meta.keys?.length) {
+        const kg = document.createElement("span");
+        kg.className = "kbd-group";
+        renderKbdGroup(kg, meta.keys);
+        btn.appendChild(kg);
+      }
       btn.addEventListener("click", async () => {
         try {
           await api("/api/preset", { method: "POST", body: JSON.stringify({ preset: key }) });
@@ -327,10 +430,21 @@
     cBtn.className = "preset-card";
     cBtn.setAttribute("aria-pressed", String(cur === "custom"));
     const cv = appState.config.custom_voice || { mode: "hold", keys: [] };
-    cBtn.innerHTML = `<span class="preset-name">自定义快捷键</span><span class="preset-desc"></span>`;
-    cBtn.querySelector(".preset-desc").textContent = cv.keys?.length
-      ? `${cv.keys.map((k) => KEY_DISPLAY[k] || k.toUpperCase()).join("+")} · ${cv.mode === "tap" ? "点按" : "按住"}`
-      : "点击录制任意快捷键";
+    const cname = document.createElement("span");
+    cname.className = "preset-name";
+    cname.textContent = "自定义快捷键";
+    const cdesc = document.createElement("span");
+    cdesc.className = "preset-desc";
+    cdesc.textContent = cv.keys?.length
+      ? `${cv.mode === "tap" ? "点按切换" : "按住触发"}`
+      : "点击录制任意键盘组合";
+    cBtn.append(cname, cdesc);
+    if (cv.keys?.length) {
+      const ckg = document.createElement("span");
+      ckg.className = "kbd-group";
+      renderKbdGroup(ckg, cv.keys);
+      cBtn.appendChild(ckg);
+    }
     cBtn.addEventListener("click", () => {
       appState.config.voice_preset = "custom";
       document.getElementById("custom-voice-box").hidden = false;
@@ -353,7 +467,7 @@
   function renderMappings() {
     if (!appState) return;
     const tbody = document.getElementById("mapping-tbody");
-    tbody.innerHTML = "";
+    tbody.replaceChildren();
     const map = appState.config.button_mappings || {};
     const behaviors = appState.button_hold_behaviors || {};
     const orderedKeys = Array.from(
@@ -367,9 +481,13 @@
       tr.dataset.token = token;
 
       const tdName = document.createElement("td");
-      tdName.innerHTML = `<strong></strong><div class="mono muted-text" style="font-size:11px"></div>`;
-      tdName.querySelector("strong").textContent = BUTTON_LABELS[token] || "未命名按键";
-      tdName.querySelector("div").textContent = token;
+      const strong = document.createElement("strong");
+      strong.textContent = BUTTON_LABELS[token] || "未命名按键";
+      const code = document.createElement("div");
+      code.className = "mono muted-text";
+      code.style.fontSize = "11px";
+      code.textContent = token;
+      tdName.append(strong, code);
 
       const tdKeys = document.createElement("td");
       const scell = document.createElement("div");
@@ -391,10 +509,18 @@
       const tdSel = document.createElement("td");
       const sel = document.createElement("select");
       sel.className = "select-input";
+      sel.setAttribute("aria-label", `${BUTTON_LABELS[token] || token} 常用动作`);
       ACTION_OPTIONS.forEach((opt, i) => {
         const o = document.createElement("option");
         o.value = String(i);
         o.textContent = opt.label;
+        if (
+          Array.isArray(opt.keys) &&
+          opt.keys.length === keys.length &&
+          opt.keys.every((k, idx) => k === keys[idx])
+        ) {
+          o.selected = true;
+        }
         sel.appendChild(o);
       });
       sel.addEventListener("change", async () => {
@@ -432,67 +558,278 @@
     });
   }
 
+  function makeChip(text, cls = "") {
+    const s = document.createElement("span");
+    s.className = `env-chip ${cls}`.trim();
+    s.textContent = text;
+    return s;
+  }
+
+  function renderEnvironment(env, vb) {
+    const osEl = document.getElementById("env-os-label");
+    const chipsEl = document.getElementById("env-chips");
+    const micAlert = document.getElementById("env-mic-alert");
+    if (!env || !osEl || !chipsEl) return;
+
+    const form = env.form_factor === "laptop" ? "笔记本电脑" : "台式机";
+    const osText = env.os_build ? `${env.os_name} (${env.os_build})` : (env.os_name || "Windows");
+    osEl.textContent = `${osText} · ${form}`;
+
+    chipsEl.replaceChildren();
+    chipsEl.appendChild(makeChip(env.is_admin ? "管理员权限" : "非管理员（可能受限）", env.is_admin ? "env-chip-ok" : "env-chip-warn"));
+    chipsEl.appendChild(makeChip(vb.speaker_protected ? "外放已保护" : "外放待检查", vb.speaker_protected ? "env-chip-ok" : "env-chip-warn"));
+    chipsEl.appendChild(makeChip(env.mic_privacy_ok !== false ? "麦克风权限正常" : "麦克风权限已关闭", env.mic_privacy_ok !== false ? "env-chip-ok" : "env-chip-warn"));
+    if (env.webview2_installed) {
+      chipsEl.appendChild(makeChip("原生 WebView2", "env-chip-ok"));
+    }
+
+    if (micAlert) {
+      micAlert.hidden = env.mic_privacy_ok !== false;
+    }
+  }
+
+  function updateStepperVisual(step1Done, step2Done, step3Done, bleStatus) {
+    const states = [
+      { n: 1, done: step1Done, sub: step1Done ? "已就绪" : "待安装驱动" },
+      { n: 2, done: step2Done, sub: step2Done ? "已接管" : "待选择蓝牙" },
+      { n: 3, done: step3Done, sub: step3Done ? "已连接" : (appState?.bond_exists ? "待按键唤醒" : (bleStatus === "scanning" ? "扫描中…" : "待配对")) },
+    ];
+    states.forEach((s) => {
+      const pill = document.getElementById(`stepper-${s.n}`);
+      const icon = document.getElementById(`stepper-icon-${s.n}`);
+      const sub = document.getElementById(`stepper-sub-${s.n}`);
+      const card = document.getElementById(`wizard-card-${s.n}`);
+      const wizNum = document.getElementById(`wiz-num-${s.n}`);
+      if (pill) pill.classList.toggle("is-done", s.done);
+      if (card) card.classList.toggle("is-done", s.done);
+      if (icon) icon.textContent = s.done ? "✓" : String(s.n);
+      if (wizNum) wizNum.textContent = s.done ? "✓" : String(s.n);
+      if (sub) sub.textContent = s.sub;
+    });
+    document.getElementById("connector-1-2")?.classList.toggle("is-done", step1Done);
+    document.getElementById("connector-2-3")?.classList.toggle("is-done", step2Done);
+
+    const allDone = step1Done && step2Done && step3Done;
+    const compCard = document.getElementById("setup-complete-card");
+    if (compCard) compCard.hidden = !allDone;
+
+    // Auto-advance when a step flips from incomplete -> complete, or on initial load
+    const justCompleted1 = !stepDoneSnapshot[1] && step1Done;
+    const justCompleted2 = !stepDoneSnapshot[2] && step2Done;
+    if (!userPickedStep || justCompleted1 || justCompleted2) {
+      if (!step1Done) setExpandedStep(1, false);
+      else if (!step2Done) setExpandedStep(2, false);
+      else if (!step3Done) setExpandedStep(3, false);
+      else setExpandedStep(0, false);
+      if (justCompleted1 || justCompleted2) userPickedStep = false;
+    }
+    stepDoneSnapshot = { 1: step1Done, 2: step2Done, 3: step3Done };
+  }
+
+  function computeSetupState() {
+    const vb = appState?.vbcable || {};
+    const dongles = appState?.dongles || [];
+    const ble = appState?.ble || {};
+    const bleActive = ["scanning", "connecting", "connected", "recording", "always_on"].includes(ble.status);
+    const hasWinusb = dongles.some((d) => d.is_winusb && (d.open_rw_ok || bleActive));
+    const step1Done = Boolean(vb.installed);
+    const step2Done = Boolean(hasWinusb);
+    const step3Done = Boolean(ble.status === "connected" || ble.status === "recording" || ble.status === "always_on");
+    const needsSetup = !(step1Done && step2Done && (step3Done || Boolean(appState?.bond_exists)));
+    return { bleActive, hasWinusb, step1Done, step2Done, step3Done, needsSetup };
+  }
+
   function renderSetup() {
     if (!appState) return;
     const vb = appState.vbcable || {};
+    const env = appState.environment || {};
+    const dongles = appState.dongles || [];
+    const ble = appState.ble || {};
+    const { bleActive, step1Done, step2Done, step3Done } = computeSetupState();
+
+    renderEnvironment(env, vb);
+    updateStepperVisual(step1Done, step2Done, step3Done, ble.status);
+
+    // Step 1: VB-CABLE
     const vbBadge = document.getElementById("wiz-vb-badge");
-    vbBadge.className = vb.installed ? "badge badge-ok" : "badge badge-pending";
-    vbBadge.textContent = vb.installed ? "已就绪" : "未安装";
+    vbBadge.className = step1Done ? "badge badge-ok" : "badge badge-pending";
+    vbBadge.textContent = step1Done ? "已就绪" : "待安装";
+
     const vbBtn = document.getElementById("btn-install-vbcable");
     if (vbBtn) {
-      vbBtn.textContent = vb.bundled_zip ? "一键安装内置 VB-CABLE" : "一键下载并安装 VB-CABLE";
+      vbBtn.textContent = step1Done
+        ? "重新检查 / 修复虚拟麦"
+        : (vb.bundled_zip ? "一键安装内置 VB-CABLE" : "一键加速安装 VB-CABLE");
+      vbBtn.className = step1Done ? "btn btn-secondary" : "btn btn-primary";
     }
-    document.getElementById("wiz-vb-details").textContent = vb.installed
-      ? `默认播放：${vb.default_render?.name || "—"}（${vb.speaker_protected ? "已保护未劫持" : "⚠ 请勿设为 CABLE"}） · 默认录音：${vb.default_capture?.name || "—"}`
-      : (vb.bundled_zip
-        ? "已检测到离线驱动包，点击下方按钮即可静默安装"
-        : "尚未安装（点击下方按钮将自动从 VB-Audio 官方源下载并静默安装）");
 
-    const dongles = appState.dongles || [];
-    const bleActive = ["scanning", "connecting", "connected", "recording", "always_on"].includes(appState.ble?.status);
-    const hasWinusb = dongles.some((d) => d.is_winusb && (d.open_rw_ok || bleActive));
+    const vbGrid = document.getElementById("wiz-vb-details");
+    vbGrid.replaceChildren();
+    const tiles = [
+      { label: "默认播放外放（应保持音箱）", val: `${vb.default_render?.name || "未检测"}${vb.speaker_protected ? "" : "（⚠ 勿设为 CABLE）"}` },
+      { label: "默认录音麦克风", val: `${vb.default_capture?.name || "未检测"}${vb.is_default_mic ? " · 已生效" : ""}` },
+      { label: "Misay 实时音频引擎", val: appState.audio_ready ? `已就绪 · ${appState.audio_device}` : (step1Done ? "等待刷新" : "安装完成后自动启用") },
+    ];
+    tiles.forEach((t) => {
+      const box = document.createElement("div");
+      box.className = "mini-status-tile";
+      const sp = document.createElement("span");
+      sp.textContent = t.label;
+      const st = document.createElement("strong");
+      st.textContent = t.val;
+      box.append(sp, st);
+      vbGrid.appendChild(box);
+    });
+
+    // Step 2: Dongles & environment-aware guidance
     const btBadge = document.getElementById("wiz-bt-badge");
-    btBadge.className = hasWinusb ? "badge badge-ok" : "badge badge-pending";
-    btBadge.textContent = hasWinusb ? "WinUSB 已接管" : "待接管";
+    btBadge.className = step2Done ? "badge badge-ok" : "badge badge-pending";
+    btBadge.textContent = step2Done ? "已接管" : "待接管";
+
+    const btBanner = document.getElementById("bt-env-banner");
+    if (btBanner) {
+      const hasRecommendedUsb = dongles.some((d) => d.support_tier === "recommended" && !d.is_builtin_likely);
+      const onlyBuiltin = dongles.length > 0 && dongles.every((d) => d.is_builtin_likely);
+      const pairedCnt = Number(env.paired_bt_devices_count || 0);
+      if (hasRecommendedUsb) {
+        btBanner.hidden = false;
+        btBanner.className = "callout callout-info";
+        btBanner.textContent = "已检测到推荐的独立 Realtek USB 蓝牙棒，接管后不会影响 Wi-Fi 或有线网络。";
+      } else if (onlyBuiltin && !step2Done) {
+        btBanner.hidden = false;
+        btBanner.className = "callout callout-warn";
+        btBanner.textContent = `当前仅检测到电脑内置蓝牙${env.form_factor === "laptop" ? "（笔记本）" : ""}${pairedCnt > 0 ? `，且系统当前有 ${pairedCnt} 个已连接/已配对蓝牙设备` : ""}。接管会停用 Windows 原生蓝牙（蓝牙耳机/键鼠会断开，Wi-Fi 不受影响）；若平时仍需使用其他蓝牙外设，建议另插一个 ¥15–39 的 Realtek USB 蓝牙棒。`;
+      } else if (!dongles.length) {
+        btBanner.hidden = false;
+        btBanner.className = "callout callout-warn";
+        btBanner.textContent = "未检测到可用的 USB 总线蓝牙适配器。请插入独立 Realtek USB 蓝牙棒（推荐 RTL8851BU / RTL8761BU）后点击「刷新蓝牙设备」。";
+      } else {
+        btBanner.hidden = true;
+      }
+    }
+
+    const nonUsbBox = document.getElementById("non-usb-bt-box");
+    const nonUsbList = env.non_usb_bluetooth || [];
+    if (nonUsbBox) {
+      if (nonUsbList.length) {
+        nonUsbBox.hidden = false;
+        nonUsbBox.textContent = `另检测到 ${nonUsbList.length} 个非 USB 总线内置蓝牙（${nonUsbList.map((x) => x.name).join("、")}），WinUSB 无法直接接管此类 UART/SDIO 接口，请使用外置 USB 蓝牙棒。`;
+      } else {
+        nonUsbBox.hidden = true;
+      }
+    }
 
     const dList = document.getElementById("dongle-list");
-    dList.innerHTML = "";
+    dList.replaceChildren();
     if (!dongles.length) {
-      dList.innerHTML = `<div class="muted-text">未检测到可用的 USB 蓝牙适配器。</div>`;
+      const empty = document.createElement("div");
+      empty.className = "muted-text";
+      empty.textContent = "暂无可接管的 USB 蓝牙适配器。";
+      dList.appendChild(empty);
     } else {
       dongles.forEach((d) => {
         const isInUseOk = d.is_winusb && (d.open_rw_ok || (bleActive && d.instance_id.toUpperCase() === (appState.config.dongle_instance_id || "").toUpperCase()));
         const item = document.createElement("div");
-        item.className = "dongle-item";
+        item.className = `dongle-item ${isInUseOk ? "is-active-winusb" : (d.support_tier === "recommended" ? "is-recommended" : "")}`.trim();
+
+        const top = document.createElement("div");
+        top.className = "dongle-top";
+
         const info = document.createElement("div");
         info.className = "dongle-info";
-        info.innerHTML = `<strong></strong><span class="mono"></span>`;
-        info.querySelector("strong").textContent = `${d.name}${d.chip_hint ? ` · ${d.chip_hint}` : ""}`;
-        info.querySelector("span").textContent = `${d.instance_id} · 驱动: ${d.service || d.inf || "未知"}${d.is_winusb ? (isInUseOk ? (d.open_rw_ok ? " · WinUSB 可读写" : " · 运行中已独占") : " · 需重启接口") : ""}`;
+
+        const nameRow = document.createElement("div");
+        nameRow.className = "dongle-name-row";
+        const strong = document.createElement("strong");
+        strong.textContent = d.name;
+        nameRow.appendChild(strong);
+
+        const tierBadge = document.createElement("span");
+        if (d.support_tier === "recommended") {
+          tierBadge.className = "badge badge-accent";
+          tierBadge.textContent = "T1 推荐";
+        } else if (d.support_tier === "caution") {
+          tierBadge.className = "badge badge-pending";
+          tierBadge.textContent = d.is_builtin_likely ? "电脑内置 · 慎用" : "需注意";
+        } else if (d.support_tier === "not_recommended") {
+          tierBadge.className = "badge badge-danger";
+          tierBadge.textContent = "不推荐";
+        } else {
+          tierBadge.className = "badge badge-neutral";
+          tierBadge.textContent = "通用兼容";
+        }
+        nameRow.appendChild(tierBadge);
+
+        if (d.is_builtin_likely) {
+          const bTag = document.createElement("span");
+          bTag.className = "badge badge-neutral";
+          bTag.textContent = "内置接口";
+          nameRow.appendChild(bTag);
+        } else if (d.removable === true) {
+          const uTag = document.createElement("span");
+          uTag.className = "badge badge-neutral";
+          uTag.textContent = "独立 USB";
+          nameRow.appendChild(uTag);
+        }
+
+        const sub = document.createElement("div");
+        sub.className = "dongle-sub";
+        const drvTxt = d.is_winusb
+          ? (isInUseOk ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）") : "WinUSB 需重启接口")
+          : `当前为原厂蓝牙驱动 (${d.service || d.inf || "未接管"})`;
+        sub.textContent = `${d.chip_hint || "USB 蓝牙"} · ${drvTxt}`;
+
+        info.append(nameRow, sub);
 
         const act = document.createElement("button");
         act.type = "button";
-        act.className = d.is_winusb ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm";
-        act.textContent = d.is_winusb ? "已接管" : "接管此蓝牙棒";
-        act.disabled = isInUseOk;
+        act.className = d.is_winusb ? "btn btn-secondary btn-sm" : (d.support_tier === "recommended" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm");
+        act.textContent = isInUseOk ? "已接管" : (d.is_winusb ? "重新接管" : "接管此蓝牙棒");
+        act.disabled = isInUseOk || d.is_disabled;
         act.addEventListener("click", async () => {
+          const pairedCnt = Number(env.paired_bt_devices_count || 0);
+          const extraWarn = d.is_builtin_likely
+            ? `\n\n⚠ 这是电脑内置蓝牙，接管后 Windows 系统蓝牙会被停用${pairedCnt > 0 ? `，当前 ${pairedCnt} 个已配对蓝牙设备会断开` : ""}（Wi-Fi 不受影响）。`
+            : "（不影响 Wi-Fi 和有线网卡，可随时一键恢复原厂驱动）。";
           const ok = await askConfirm(
             "确认接管蓝牙适配器",
-            `将把「${d.name}」切换到官方 WinUSB 驱动供小米遥控器独占使用（不影响 Wi-Fi 和有线网卡，可随时一键恢复原厂驱动）。`,
+            `将把「${d.name}」切换到官方 WinUSB 驱动供小米遥控器独占使用${extraWarn}`,
             "确认接管"
           );
           if (!ok) return;
           resetProgress();
+          setProgressBusy(true, "正在接管蓝牙适配器…");
           try {
             await api("/api/setup/winusb-takeover", {
               method: "POST",
               body: JSON.stringify({ instance_id: d.instance_id }),
             });
           } catch (err) {
+            setProgressBusy(false, "接管失败");
             showToast(`操作失败：${err.message}`);
           }
         });
-        item.append(info, act);
+
+        top.append(info, act);
+        item.appendChild(top);
+
+        if (d.caution_reason && !isInUseOk) {
+          const cBox = document.createElement("div");
+          cBox.className = "dongle-caution";
+          cBox.textContent = d.caution_reason;
+          item.appendChild(cBox);
+        }
+
+        const tech = document.createElement("details");
+        tech.className = "dongle-tech";
+        const sum = document.createElement("summary");
+        sum.textContent = "查看硬件 ID 与驱动详情";
+        const tb = document.createElement("div");
+        tb.className = "dongle-tech-body mono";
+        tb.textContent = `VID:PID=${(d.vid || "—").toUpperCase()}:${(d.pid || "—").toUpperCase()} · ${d.instance_id} · INF=${d.inf || "—"} · SVC=${d.service || "—"}`;
+        tech.append(sum, tb);
+        item.appendChild(tech);
+
         dList.appendChild(item);
       });
     }
@@ -503,24 +840,21 @@
       const files = fw.files || [];
       if (files.length) {
         const summary = files.slice(0, 4).map((f) => `${f.name} (${Math.max(1, Math.round((f.size || 0) / 1024))} KB)`).join("、");
-        fwEl.textContent = `蓝牙冷启动固件缓存：已缓存 ${summary}${files.length > 4 ? ` 等 ${files.length} 个文件` : ""}`;
+        fwEl.textContent = `已缓存冷启动固件：${summary}${files.length > 4 ? ` 等 ${files.length} 个文件` : ""}`;
       } else {
-        fwEl.textContent = "蓝牙冷启动固件：尚未缓存（接管时自动从本机驱动库提取，缺失时自动从 linux-firmware 在线获取）";
+        fwEl.textContent = "尚未缓存冷启动固件（接管时自动从本机驱动库提取，缺失时自动从 linux-firmware 获取）。";
       }
     }
 
-    const ble = appState.ble || {};
+    // Step 3: Pairing
     const pairBadge = document.getElementById("wiz-pair-badge");
-    const pairedOk = ble.status === "connected" || ble.status === "recording" || ble.status === "always_on";
-    pairBadge.className = pairedOk ? "badge badge-ok" : "badge badge-pending";
-    pairBadge.textContent = pairedOk ? "已连接" : (appState.bond_exists ? "已配对（待唤醒）" : "未配对");
+    pairBadge.className = step3Done ? "badge badge-ok" : (ble.status === "scanning" ? "badge badge-accent" : "badge badge-pending");
+    pairBadge.textContent = step3Done ? "已连接" : (appState.bond_exists ? "已配对（待唤醒）" : (ble.status === "scanning" ? "正在扫描…" : "未配对"));
     document.getElementById("wiz-pair-details").textContent =
-      `目标遥控器：${appState.config.target_address || "未绑定（将自动扫描小米遥控器）"} · 配对密钥：${appState.bond_exists ? "已保存" : "无"} · 状态：${STATUS_TEXT[ble.status] || ble.status}`;
+      `目标遥控器：${appState.config.target_address || "自动扫描发现"} · 配对密钥：${appState.bond_exists ? "已保存" : "无"} · 状态：${STATUS_TEXT[ble.status] || ble.status}`;
 
     const repoLink = document.getElementById("link-github-repo");
-    if (repoLink && appState.repo_url) {
-      repoLink.href = appState.repo_url;
-    }
+    if (repoLink && appState.repo_url) repoLink.href = appState.repo_url;
 
     const plgEl = document.getElementById("plugins-summary");
     if (plgEl && appState.plugins) {
@@ -533,10 +867,15 @@
 
   function renderLiveState() {
     if (!appState) return;
+    const vChip = document.getElementById("version-chip");
+    if (vChip && appState.version) vChip.textContent = `v${appState.version}`;
+
     const ble = appState.ble || {};
     const pill = document.getElementById("conn-pill");
-    pill.className = `status-pill status-${ble.status || "scanning"}`;
-    document.getElementById("conn-text").textContent = STATUS_TEXT[ble.status] || ble.status;
+    const status = ble.status || "unconfigured";
+    pill.className = `status-pill status-${status}`;
+    document.getElementById("conn-text").textContent = STATUS_TEXT[status] || status;
+    pill.title = ble.last_error || "";
 
     const bat = document.getElementById("battery-pill");
     if (ble.battery_pct !== null && ble.battery_pct !== undefined) {
@@ -546,12 +885,24 @@
       bat.hidden = true;
     }
 
+    const { needsSetup } = computeSetupState();
+    appState.needs_setup = needsSetup;
+    const setupDot = document.getElementById("tab-setup-dot");
+    if (setupDot) setupDot.hidden = !needsSetup;
+    const reminder = document.getElementById("setup-reminder-banner");
+    if (reminder) reminder.hidden = !needsSetup;
+
     document.getElementById("stat-frames").textContent = String(ble.frames_total || 0);
     document.getElementById("stat-drops").textContent = String(ble.drops_total || 0);
     document.getElementById("stat-preset").textContent = appState.active_preset?.short_label || appState.active_preset?.label || "—";
     document.getElementById("audio-dev-label").textContent = appState.audio_ready
       ? appState.audio_device
-      : "未就绪（请前往安装向导）";
+      : "尚未就绪（请在安装向导完成第 1 步）";
+    const audioPill = document.getElementById("audio-ready-pill");
+    if (audioPill) {
+      audioPill.className = appState.audio_ready ? "badge badge-ok" : "badge badge-pending";
+      audioPill.textContent = appState.audio_ready ? "引擎就绪" : "待安装";
+    }
 
     const gain = Number(appState.config.audio_gain ?? 1.2);
     document.getElementById("slider-gain").value = String(gain);
@@ -575,6 +926,13 @@
     const pre = document.getElementById("setup-progress-text");
     box.hidden = false;
     pre.textContent = "";
+  }
+
+  function setProgressBusy(busy, title) {
+    const sp = document.getElementById("setup-progress-spinner");
+    const tt = document.getElementById("setup-progress-title");
+    if (sp) sp.hidden = !busy;
+    if (tt && title) tt.textContent = title;
   }
 
   function appendProgress(line) {
@@ -663,11 +1021,24 @@
     }
   }, true);
 
+  window.addEventListener("blur", () => {
+    if (recordingTarget) stopRecording(false);
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (recordingTarget && navigator.sendBeacon) {
+      navigator.sendBeacon(
+        `/api/recording-keys?token=${encodeURIComponent(TOKEN)}`,
+        new Blob([JSON.stringify({ paused: false })], { type: "application/json" })
+      );
+    }
+  });
+
   // Remote visual click -> scroll row
   document.querySelectorAll("[data-token]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tok = btn.dataset.token;
-      const row = document.querySelector(`tr[data-token="${tok}"]`);
+      const row = document.querySelector(`tr[data-token="${esc(tok)}"]`);
       if (row) {
         row.scrollIntoView({ behavior: "smooth", block: "center" });
         row.classList.add("is-highlighted");
@@ -678,22 +1049,33 @@
 
   // Wire controls
   document.getElementById("btn-reconnect").addEventListener("click", async () => {
-    await api("/api/actions/reconnect", { method: "POST" }).catch((e) => showToast(e.message));
-    showToast("已发起重新连接");
+    try {
+      await api("/api/actions/reconnect", { method: "POST" });
+      showToast("已发起重新连接");
+    } catch (e) {
+      showToast(`重连失败：${e.message}`);
+    }
   });
   document.getElementById("btn-pair-reconnect").addEventListener("click", async () => {
-    await api("/api/actions/reconnect", { method: "POST" }).catch((e) => showToast(e.message));
-    showToast("已开始扫描 / 重连遥控器");
+    try {
+      await api("/api/actions/reconnect", { method: "POST" });
+      showToast("已开始扫描 / 重连遥控器");
+    } catch (e) {
+      showToast(`重连失败：${e.message}`);
+    }
   });
   document.getElementById("btn-test-tone").addEventListener("click", async () => {
     try {
       await api("/api/actions/test-tone", { method: "POST" });
-      showToast("已向 CABLE Input 播放 1 秒 440Hz 测试音");
+      showToast("已向虚拟麦克风播放 1 秒 440Hz 测试音");
     } catch (e) {
       showToast(e.message);
     }
   });
   document.getElementById("btn-wiz-test-mic").addEventListener("click", () => {
+    document.getElementById("btn-test-tone").click();
+  });
+  document.getElementById("btn-wiz1-test-mic").addEventListener("click", () => {
     document.getElementById("btn-test-tone").click();
   });
   document.getElementById("btn-set-default-mic").addEventListener("click", async () => {
@@ -710,23 +1092,45 @@
     document.getElementById("btn-set-default-mic").click();
   });
 
+  document.getElementById("btn-open-mic-privacy")?.addEventListener("click", async () => {
+    try {
+      await api("/api/actions/open-mic-privacy", { method: "POST" });
+      showToast("已打开 Windows 麦克风隐私设置");
+    } catch (e) {
+      showToast(`打开设置失败：${e.message}`);
+    }
+  });
+
   document.getElementById("slider-gain").addEventListener("input", (e) => {
     document.getElementById("gain-value").textContent = `${Number(e.target.value).toFixed(1)}x`;
   });
   document.getElementById("slider-gain").addEventListener("change", async (e) => {
-    await api("/api/config", { method: "POST", body: JSON.stringify({ audio_gain: Number(e.target.value) }) });
+    try {
+      await api("/api/config", { method: "POST", body: JSON.stringify({ audio_gain: Number(e.target.value) }) });
+    } catch (err) {
+      showToast(`保存增益失败：${err.message}`);
+    }
   });
 
   document.getElementById("slider-tail").addEventListener("input", (e) => {
     document.getElementById("tail-value").textContent = `${e.target.value} ms`;
   });
   document.getElementById("slider-tail").addEventListener("change", async (e) => {
-    await api("/api/config", { method: "POST", body: JSON.stringify({ voice_tail_ms: Number(e.target.value) }) });
+    try {
+      await api("/api/config", { method: "POST", body: JSON.stringify({ voice_tail_ms: Number(e.target.value) }) });
+    } catch (err) {
+      showToast(`保存尾音缓冲失败：${err.message}`);
+    }
   });
 
   document.getElementById("chk-keymap").addEventListener("change", async (e) => {
-    await api("/api/config", { method: "POST", body: JSON.stringify({ enable_key_mapping: e.target.checked }) });
-    showToast(e.target.checked ? "已启用按键映射" : "已暂停按键映射");
+    try {
+      await api("/api/config", { method: "POST", body: JSON.stringify({ enable_key_mapping: e.target.checked }) });
+      showToast(e.target.checked ? "已启用按键映射" : "已暂停按键映射");
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(`切换按键映射失败：${err.message}`);
+    }
   });
 
   document.getElementById("chk-autostart").addEventListener("change", async (e) => {
@@ -747,72 +1151,125 @@
 
   document.getElementById("cv-save-btn").addEventListener("click", async () => {
     const mode = document.getElementById("cv-mode").value;
-    await api("/api/preset", {
-      method: "POST",
-      body: JSON.stringify({
-        preset: "custom",
-        custom_voice: {
-          label: "自定义快捷键",
-          short_label: "自定义快捷键",
-          mode,
-          keys: customDraftKeys,
-          tap_stop: mode === "tap",
-          tail_ms: Number(document.getElementById("slider-tail").value) || 250,
-        },
-      }),
-    });
-    showToast("已保存并启用自定义语音快捷键");
+    try {
+      await api("/api/preset", {
+        method: "POST",
+        body: JSON.stringify({
+          preset: "custom",
+          custom_voice: {
+            label: "自定义快捷键",
+            short_label: "自定义快捷键",
+            mode,
+            keys: customDraftKeys,
+            tap_stop: mode === "tap",
+            tail_ms: Number(document.getElementById("slider-tail").value) || 250,
+          },
+        }),
+      });
+      showToast("已保存并启用自定义语音快捷键");
+    } catch (err) {
+      showToast(`保存自定义快捷键失败：${err.message}`);
+    }
   });
 
   document.getElementById("btn-reset-mappings").addEventListener("click", async () => {
     const ok = await askConfirm("恢复默认按键映射", "将清空所有自定义按键设置并恢复为默认配置，是否继续？", "恢复默认");
     if (!ok) return;
-    const r = await api("/api/mappings", { method: "POST", body: JSON.stringify({ reset: true }) });
-    appState.config.button_mappings = r.button_mappings;
-    if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
-    renderMappings();
-    showToast("已恢复默认按键映射");
+    try {
+      const r = await api("/api/mappings", { method: "POST", body: JSON.stringify({ reset: true }) });
+      appState.config.button_mappings = r.button_mappings;
+      if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
+      renderMappings();
+      showToast("已恢复默认按键映射");
+    } catch (err) {
+      showToast(`恢复默认映射失败：${err.message}`);
+    }
   });
 
   document.getElementById("btn-add-raw-key").addEventListener("click", async () => {
     if (!lastRawToken) return;
-    const r = await api("/api/mappings", { method: "POST", body: JSON.stringify({ token: lastRawToken, keys: [] }) });
-    appState.config.button_mappings = r.button_mappings;
-    if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
-    renderMappings();
-    const row = document.querySelector(`tr[data-token="${lastRawToken}"]`);
-    if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
-    showToast(`已添加 ${lastRawToken} 到映射列表`);
+    try {
+      const r = await api("/api/mappings", { method: "POST", body: JSON.stringify({ token: lastRawToken, keys: [] }) });
+      appState.config.button_mappings = r.button_mappings;
+      if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
+      renderMappings();
+      const row = document.querySelector(`tr[data-token="${esc(lastRawToken)}"]`);
+      if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+      showToast(`已添加 ${lastRawToken} 到映射列表`);
+    } catch (err) {
+      showToast(`添加按键失败：${err.message}`);
+    }
   });
 
   document.getElementById("btn-install-vbcable").addEventListener("click", async () => {
     resetProgress();
+    setProgressBusy(true, "正在下载并安装 VB-CABLE…");
     try {
       await api("/api/setup/vbcable-install", { method: "POST" });
     } catch (e) {
+      setProgressBusy(false, "启动安装失败");
       showToast(e.message);
     }
   });
 
+  document.getElementById("btn-import-vbcable").addEventListener("click", () => {
+    document.getElementById("input-vbcable-file")?.click();
+  });
+
+  document.getElementById("input-vbcable-file").addEventListener("change", async (e) => {
+    const inp = e.currentTarget;
+    const file = inp.files && inp.files[0];
+    inp.value = "";
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showToast("ZIP 安装包超过 10 MB 上限");
+      return;
+    }
+    resetProgress();
+    setProgressBusy(true, "正在校验并安装本地 VB-CABLE ZIP…");
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("读取本地文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const commaIdx = dataUrl.indexOf(",");
+      const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      await api("/api/setup/vbcable-import", {
+        method: "POST",
+        body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+      });
+    } catch (err) {
+      setProgressBusy(false, "导入失败");
+      showToast(`导入失败：${err.message}`);
+    }
+  });
+
   document.getElementById("btn-refresh-dongles").addEventListener("click", async () => {
-    const r = await api("/api/setup/dongles", { method: "POST" });
-    appState.dongles = r.dongles;
-    renderSetup();
-    showToast("已刷新 USB 蓝牙设备列表");
+    try {
+      const r = await api("/api/setup/dongles", { method: "POST" });
+      appState.dongles = r.dongles;
+      renderSetup();
+      showToast("已刷新 USB 蓝牙设备列表");
+    } catch (err) {
+      showToast(`刷新设备失败：${err.message}`);
+    }
   });
 
   document.getElementById("btn-fetch-firmware").addEventListener("click", async () => {
     resetProgress();
+    setProgressBusy(true, "正在获取蓝牙冷启动固件…");
     try {
       await api("/api/setup/firmware-fetch", { method: "POST", body: JSON.stringify({}) });
     } catch (e) {
+      setProgressBusy(false, "获取固件失败");
       showToast(e.message);
     }
   });
 
   document.getElementById("btn-import-firmware").addEventListener("click", () => {
-    const inp = document.getElementById("input-firmware-file");
-    if (inp) inp.click();
+    document.getElementById("input-firmware-file")?.click();
   });
 
   document.getElementById("input-firmware-file").addEventListener("change", async (e) => {
@@ -853,12 +1310,14 @@
     );
     if (!ok) return;
     resetProgress();
+    setProgressBusy(true, "正在恢复原厂蓝牙驱动…");
     try {
       await api("/api/setup/winusb-restore", {
         method: "POST",
         body: JSON.stringify({ instance_id: appState.config.dongle_instance_id }),
       });
     } catch (e) {
+      setProgressBusy(false, "恢复失败");
       showToast(e.message);
     }
   });
@@ -866,19 +1325,27 @@
   document.getElementById("btn-clear-bond").addEventListener("click", async () => {
     const ok = await askConfirm(
       "清除配对并重新配对",
-      "将删除本地保存的配对密钥并重新扫描。请按住遥控器「主页键 + 菜单键」进入配对模式。",
+      "将删除本地保存的配对密钥并重新扫描。请同时按住遥控器「主页键 + 菜单键」进入配对模式。",
       "清除并重配"
     );
     if (!ok) return;
-    await api("/api/actions/clear-bond", { method: "POST" });
-    showToast("已清除配对记录，正在等待遥控器配对");
+    try {
+      await api("/api/actions/clear-bond", { method: "POST" });
+      showToast("已清除配对记录，正在等待遥控器配对");
+    } catch (err) {
+      showToast(`清除配对失败：${err.message}`);
+    }
   });
 
   async function refreshLogs() {
-    const r = await api("/api/logs");
-    document.getElementById("log-viewer").textContent = (r.lines || []).join("\n") || "（暂无日志）";
-    const lv = document.getElementById("log-viewer");
-    lv.scrollTop = lv.scrollHeight;
+    try {
+      const r = await api("/api/logs");
+      const lv = document.getElementById("log-viewer");
+      lv.textContent = (r.lines || []).join("\n") || "（暂无日志）";
+      lv.scrollTop = lv.scrollHeight;
+    } catch (err) {
+      showToast(`刷新日志失败：${err.message}`);
+    }
   }
 
   document.getElementById("btn-refresh-logs").addEventListener("click", refreshLogs);
@@ -910,7 +1377,19 @@
 
   // SSE stream
   function connectEvents() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+    }
     const es = new EventSource(`/api/events?token=${encodeURIComponent(TOKEN)}`);
+    activeEventSource = es;
+    es.addEventListener("open", () => {
+      reconnectDelayMs = 1000;
+    });
     es.addEventListener("state", (e) => {
       const partial = JSON.parse(e.data);
       if (appState) {
@@ -921,16 +1400,17 @@
     es.addEventListener("vu", (e) => {
       const { level } = JSON.parse(e.data);
       const pct = Math.min(100, Math.round((level || 0) * 100));
-      document.getElementById("vu-fill").style.width = `${pct}%`;
+      const vuBar = document.getElementById("vu-bar");
+      if (vuBar) vuBar.value = pct;
       document.getElementById("vu-text").textContent = `${pct}%`;
-      document.getElementById("vu-bar-wrap").setAttribute("aria-valuenow", String(pct));
     });
     es.addEventListener("raw_key", (e) => {
       const { token, pressed } = JSON.parse(e.data);
-      document.querySelectorAll(`[data-token="${token}"]`).forEach((el) => {
+      const escaped = esc(token);
+      document.querySelectorAll(`[data-token="${escaped}"]`).forEach((el) => {
         el.classList.toggle("is-active", Boolean(pressed));
       });
-      const row = document.querySelector(`tr[data-token="${token}"]`);
+      const row = document.querySelector(`tr[data-token="${escaped}"]`);
       if (row) row.classList.toggle("is-highlighted", Boolean(pressed));
       if (pressed && token !== "kbd:0x3E") {
         lastRawToken = token;
@@ -946,15 +1426,30 @@
       if (msg.message) appendProgress(msg.message);
       if (msg.done) {
         const res = msg.result || {};
+        setProgressBusy(false, res.ok ? "操作完成" : "操作未完成");
         appendProgress(res.ok ? "✔ 操作完成" : `✘ 失败：${res.error || "未知错误"}`);
-        showToast(res.ok ? "驱动操作完成" : `操作失败：${res.error || "未知错误"}`);
-        appState = await api("/api/state?refresh=1");
-        renderLiveState();
+        showToast(res.ok ? "操作完成" : `操作失败：${res.error || "未知错误"}`);
+        try {
+          appState = await api("/api/state?refresh=1");
+          renderLiveState();
+        } catch (err) {
+          showToast(`刷新状态失败：${err.message}`);
+        }
       }
     });
     es.onerror = () => {
-      es.close();
-      setTimeout(connectEvents, 2000);
+      if (activeEventSource === es) {
+        es.close();
+        activeEventSource = null;
+      }
+      if (!reconnectTimer) {
+        const delay = reconnectDelayMs;
+        reconnectDelayMs = delay < 2000 ? 2000 : 5000;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connectEvents();
+        }, delay);
+      }
     };
   }
 
@@ -965,6 +1460,12 @@
       refreshLogs().catch(() => {});
       if (appState.needs_setup) {
         selectTab(document.getElementById("tab-setup"));
+      }
+      // Optional deep-link tab param for automated checks / tray shortcuts
+      const wantTab = qs.get("tab");
+      if (wantTab) {
+        const target = document.getElementById(`tab-${wantTab}`);
+        if (target) selectTab(target);
       }
       connectEvents();
     } catch (err) {

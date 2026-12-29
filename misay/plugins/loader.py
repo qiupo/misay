@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import logging
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Type
 
@@ -18,6 +19,11 @@ from misay.plugins.remotes.xiaomi_4s_hid_msbc import Xiaomi4SHidMsbcProfile
 
 logger = logging.getLogger("misay.plugins")
 
+# Cache keyed by (kind, resolved_dir) -> (signature, [(cls, path_str), ...], errors)
+_USER_PLUGIN_CACHE: Dict[
+    Tuple[str, str], Tuple[Tuple, List[Tuple[Type, str]], List[Dict[str, str]]]
+] = {}
+
 
 def _load_user_classes(
     folder: Path, base_cls: Type, kind: str
@@ -25,17 +31,44 @@ def _load_user_classes(
     loaded = []
     errors: List[Dict[str, str]] = []
     if not folder.is_dir():
+        _USER_PLUGIN_CACHE.pop((kind, str(folder)), None)
         return loaded, errors
 
-    for py_file in sorted(folder.glob("*.py")):
-        if py_file.name.startswith("_"):
-            continue
+    cache_key = (kind, str(folder.resolve()))
+    py_files = [p for p in sorted(folder.glob("*.py")) if not p.name.startswith("_")]
+    sig_items = []
+    for py_file in py_files:
+        try:
+            st = py_file.stat()
+            sig_items.append((py_file.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig_items.append((py_file.name, -1, -1))
+    sig = tuple(sig_items)
+
+    cached = _USER_PLUGIN_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        _, cached_entries, cached_errors = cached
+        for cls, py_path in cached_entries:
+            try:
+                inst = cls()
+                inst.source = "user"
+                inst.path = py_path
+                loaded.append(inst)
+            except Exception as exc:
+                msg = f"{type(exc).__name__}: {exc}"
+                logger.warning("Failed instantiating cached user %s plugin %s: %s", kind, py_path, msg)
+                errors.append({"kind": kind, "file": Path(py_path).name, "path": py_path, "error": msg})
+        return loaded, [dict(e) for e in cached_errors] + errors
+
+    cached_entries: List[Tuple[Type, str]] = []
+    for py_file in py_files:
         mod_name = f"misay_user_plugin_{kind}_{py_file.stem}"
         try:
             spec = importlib.util.spec_from_file_location(mod_name, str(py_file))
             if spec is None or spec.loader is None:
                 raise RuntimeError("Unable to create module spec")
             module = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = module
             spec.loader.exec_module(module)
             for _, obj in inspect.getmembers(module, inspect.isclass):
                 if (
@@ -48,10 +81,14 @@ def _load_user_classes(
                     inst.source = "user"
                     inst.path = str(py_file)
                     loaded.append(inst)
+                    cached_entries.append((obj, str(py_file)))
         except Exception as exc:
+            sys.modules.pop(mod_name, None)
             msg = f"{type(exc).__name__}: {exc}"
             logger.warning("Failed loading user %s plugin %s: %s", kind, py_file.name, msg)
             errors.append({"kind": kind, "file": py_file.name, "path": str(py_file), "error": msg})
+
+    _USER_PLUGIN_CACHE[cache_key] = (sig, cached_entries, [dict(e) for e in errors])
     return loaded, errors
 
 

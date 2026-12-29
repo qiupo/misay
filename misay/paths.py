@@ -56,6 +56,34 @@ def get_log_path() -> Path:
     return get_data_dir() / "misay.log"
 
 
+def read_log_tail(
+    path: Optional[Path] = None, max_lines: int = 150, max_bytes: int = 65536
+) -> list[str]:
+    """Read up to the last max_lines lines from the tail of a log file in O(1) I/O."""
+    if max_lines <= 0:
+        return []
+    target = path if path is not None else get_log_path()
+    if not target.is_file():
+        return []
+    try:
+        with target.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size <= 0:
+                return []
+            offset = max(0, size - max(1, int(max_bytes)))
+            f.seek(offset, os.SEEK_SET)
+            raw = f.read()
+    except OSError:
+        return []
+    text = raw.decode("utf-8", errors="replace")
+    if offset > 0:
+        nl = text.find("\n")
+        if nl >= 0:
+            text = text[nl + 1 :]
+    return text.splitlines()[-max_lines:]
+
+
 def get_runtime_path() -> Path:
     return get_data_dir() / "runtime.json"
 
