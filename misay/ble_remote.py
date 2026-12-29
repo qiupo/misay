@@ -410,27 +410,13 @@ class BleRemoteBridge:
 
         moniker = (self.config.usb_moniker or "").strip()
         if not moniker:
-            dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
-            winusb_devs = [
-                d
-                for d in dongles
-                if d.get("is_winusb") and str(d.get("moniker", "")).startswith("usb:")
-            ]
-            if not winusb_devs:
-                if sys.platform == "darwin":
-                    raise _NoWinUsbDongleError(
-                        "尚未检测到外置 USB 蓝牙棒，也未启用内置蓝牙模式；请在「安装向导」第 2 步选择蓝牙适配器"
-                    )
-                raise _NoWinUsbDongleError("尚未接管任何 WinUSB 蓝牙适配器，请先在「安装向导」中选择蓝牙棒并点击接管")
-            chosen = winusb_devs[0]
-            moniker = chosen["moniker"]
-            self.config.usb_moniker = moniker
-            self.config.dongle_instance_id = chosen["instance_id"]
-            try:
-                save_config(self.config)
-            except Exception:
-                pass
-            self.logger.info("Auto-selected WinUSB dongle: %s (%s)", moniker, chosen["instance_id"])
+            if sys.platform == "darwin":
+                raise _NoWinUsbDongleError(
+                    "尚未在 Misay 中选择蓝牙适配器，请先在「安装向导」第 2 步启用蓝牙适配器"
+                )
+            raise _NoWinUsbDongleError(
+                "尚未在 Misay 中接管蓝牙适配器，请先在「安装向导」中选择蓝牙棒并点击接管"
+            )
 
         transport, last_err = await _try_open(moniker)
         if transport is not None:
@@ -438,63 +424,51 @@ class BleRemoteBridge:
 
         dongles = await asyncio.to_thread(winusb_manager.list_bluetooth_usb_dongles)
         cfg_vid, cfg_pid = self._parse_moniker_vid_pid(moniker)
-        winusb_devs = [
-            d
-            for d in dongles
-            if d.get("is_winusb") and str(d.get("moniker", "")).startswith("usb:")
-        ]
-        if winusb_devs:
-            chosen = next(
-                (
-                    d
-                    for d in winusb_devs
-                    if cfg_vid
-                    and cfg_pid
-                    and str(d.get("vid", "")).lower() == cfg_vid
-                    and str(d.get("pid", "")).lower() == cfg_pid
-                ),
-                winusb_devs[0],
-            )
-            new_moniker = str(chosen["moniker"])
-            new_inst = str(chosen.get("instance_id") or "")
-            if (
-                new_moniker != self.config.usb_moniker
-                or (new_inst and new_inst != self.config.dongle_instance_id)
-            ):
-                self.config.usb_moniker = new_moniker
-                if new_inst:
-                    self.config.dongle_instance_id = new_inst
-                try:
-                    save_config(self.config)
-                except Exception:
-                    pass
-                self.logger.info(
-                    "Updated active WinUSB dongle after hotplug: %s (%s)", new_moniker, new_inst
-                )
+        cfg_inst = (self.config.dongle_instance_id or "").strip().upper()
+        same_device_winusb = next(
+            (
+                d
+                for d in dongles
+                if d.get("is_winusb")
+                and str(d.get("moniker", "")).startswith("usb:")
+                and cfg_vid
+                and cfg_pid
+                and str(d.get("vid", "")).lower() == cfg_vid
+                and str(d.get("pid", "")).lower() == cfg_pid
+                and (not cfg_inst or str(d.get("instance_id", "")).upper() == cfg_inst)
+            ),
+            None,
+        )
+        if same_device_winusb is not None:
             if not (self._stop_event is not None and self._stop_event.is_set()) and not self._driver_pause_requested:
                 if self._stop_event is not None:
                     await self._wait_wake_or_stop(0.5)
                 else:
                     await asyncio.sleep(0.5)
-            retry_transport, retry_err = await _try_open(new_moniker)
+            retry_transport, retry_err = await _try_open(moniker)
             if retry_transport is not None:
                 return retry_transport
             raise RuntimeError(f"蓝牙适配器已插入但无法打开 USB 接口: {retry_err or last_err}")
 
         if cfg_vid and cfg_pid:
-            oem_match = next(
+            vid_pid_match = next(
                 (
                     d
                     for d in dongles
-                    if not d.get("is_winusb")
-                    and str(d.get("vid", "")).lower() == cfg_vid
+                    if str(d.get("vid", "")).lower() == cfg_vid
                     and str(d.get("pid", "")).lower() == cfg_pid
                 ),
                 None,
             )
-            if oem_match is not None:
+            if vid_pid_match is not None:
+                if not vid_pid_match.get("is_winusb"):
+                    raise _DongleNeedsTakeoverError(
+                        "检测到蓝牙棒已恢复为系统原厂驱动（可能更换了 USB 口），请在「安装向导」重新点击接管"
+                    )
                 raise _DongleNeedsTakeoverError(
-                    "检测到蓝牙棒已恢复为系统原厂驱动（可能更换了 USB 口），请在「安装向导」重新点击接管"
+                    "检测到蓝牙棒更换了 USB 接口，请在「安装向导」重新点击启用"
+                    if sys.platform == "darwin"
+                    else "检测到蓝牙棒更换了 USB 接口，请在「安装向导」重新点击接管"
                 )
 
         if dongles or sys.platform == "win32":

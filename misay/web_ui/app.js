@@ -889,7 +889,12 @@
       dList.appendChild(empty);
     } else {
       dongles.forEach((d) => {
-        const isInUseOk = d.is_winusb && (d.open_rw_ok || (bleActive && d.instance_id.toUpperCase() === (appState.config.dongle_instance_id || "").toUpperCase()));
+        const isConfiguredTarget = Boolean(appState.config.dongle_instance_id) && d.instance_id.toUpperCase() === appState.config.dongle_instance_id.toUpperCase();
+        const isInUseOk = Boolean(appState.config.usb_moniker) && d.is_winusb && (
+          isMac
+            ? (isConfiguredTarget || String(d.moniker || "").toLowerCase() === String(appState.config.usb_moniker || "").toLowerCase())
+            : (d.open_rw_ok || (bleActive && isConfiguredTarget))
+        );
         const item = document.createElement("div");
         item.className = `dongle-item ${isInUseOk ? "is-active-winusb" : (d.support_tier === "recommended" ? "is-recommended" : "")}`.trim();
 
@@ -938,7 +943,11 @@
         const drvTxt = isMac
           ? (isInUseOk ? (d.moniker === "corebluetooth:builtin" ? "CoreBluetooth 已启用" : "libusb 免驱直通就绪") : "可点击启用")
           : (d.is_winusb
-            ? (isInUseOk ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）") : "WinUSB 需重启接口")
+            ? (
+                isInUseOk
+                  ? (d.open_rw_ok ? "WinUSB 已接管且可用" : "WinUSB 运行中（已独占）")
+                  : (isConfiguredTarget ? "WinUSB 需重启接口" : "当前被其他程序绑定为 WinUSB（未由 Misay 接管）")
+              )
             : `当前为原厂蓝牙驱动 (${d.service || d.inf || "未接管"})`);
         sub.textContent = `${d.chip_hint || "USB 蓝牙"} · ${drvTxt}`;
 
@@ -946,7 +955,9 @@
 
         const act = document.createElement("button");
         act.type = "button";
-        act.className = d.is_winusb ? "btn btn-secondary btn-sm" : (d.support_tier === "recommended" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm");
+        act.className = isInUseOk
+          ? "btn btn-secondary btn-sm"
+          : ((d.support_tier === "recommended" && (isMac || !d.is_winusb)) ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm");
         act.textContent = isMac
           ? (isInUseOk ? "已启用" : "启用此适配器")
           : (isInUseOk ? "已接管" : (d.is_winusb ? "重新接管" : "接管此蓝牙棒"));

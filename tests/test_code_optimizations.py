@@ -1213,10 +1213,45 @@ class TestBleHotplugRecovery(unittest.TestCase):
 
         asyncio.run(_run())
 
-    def test_open_usb_hci_classifies_unplugged_vs_new_port_oem_vs_new_port_winusb(self):
-        from misay.ble_remote import _DongleDisconnectedError, _DongleNeedsTakeoverError
+    def test_open_usb_hci_requires_explicit_takeover_and_classifies_hotplug(self):
+        from misay.ble_remote import (
+            _DongleDisconnectedError,
+            _DongleNeedsTakeoverError,
+            _NoWinUsbDongleError,
+        )
 
         async def _run():
+            # 0. Empty config (e.g. after restore) MUST NEVER auto-select an existing WinUSB dongle
+            unconfigured_cfg = MisayConfig(usb_moniker="", dongle_instance_id="")
+            unconfigured_bridge = BleRemoteBridge(
+                config=unconfigured_cfg, audio_bridge=None, input_injector=InputInjector()
+            )
+            open_never = mock.AsyncMock()
+            save_never = mock.Mock()
+            with (
+                mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                mock.patch("misay.ble_remote.open_transport", new=open_never),
+                mock.patch("misay.ble_remote.save_config", new=save_never),
+                mock.patch(
+                    "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
+                    return_value=[
+                        {
+                            "vid": "0bda",
+                            "pid": "b851",
+                            "moniker": "usb:0bda:b851",
+                            "instance_id": r"USB\VID_0BDA&PID_B851&MI_00\EXTERNAL_WINUSB",
+                            "is_winusb": True,
+                        }
+                    ],
+                ),
+            ):
+                with self.assertRaises(_NoWinUsbDongleError):
+                    await unconfigured_bridge._open_usb_hci()
+                open_never.assert_not_called()
+                save_never.assert_not_called()
+                self.assertEqual(unconfigured_cfg.usb_moniker, "")
+                self.assertEqual(unconfigured_cfg.dongle_instance_id, "")
+
             cfg = MisayConfig(
                 usb_moniker="usb:0bda:b851",
                 dongle_instance_id=r"USB\VID_0BDA&PID_B851&MI_00\OLD_PORT",
@@ -1263,13 +1298,12 @@ class TestBleHotplugRecovery(unittest.TestCase):
                 with self.assertRaises(_DongleNeedsTakeoverError):
                     await bridge._open_usb_hci()
 
-            # 3. Matching 0bda:b851 present with WinUSB on a new instance_id -> updates config and succeeds on retry
-            fake_tr = object()
-            open_mock = mock.AsyncMock(side_effect=[RuntimeError("settling"), RuntimeError("settling!"), fake_tr])
+            # 3. Matching 0bda:b851 present with WinUSB on a different instance_id (new USB port)
+            #    MUST require explicit re-takeover and MUST NOT mutate config
             save_mock = mock.Mock()
             with (
                 mock.patch("misay.ble_remote.ensure_libusb_dll"),
-                mock.patch("misay.ble_remote.open_transport", new=open_mock),
+                mock.patch("misay.ble_remote.open_transport", new=mock.AsyncMock(side_effect=RuntimeError("not found"))),
                 mock.patch("misay.ble_remote.save_config", new=save_mock),
                 mock.patch(
                     "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
@@ -1284,10 +1318,57 @@ class TestBleHotplugRecovery(unittest.TestCase):
                     ],
                 ),
             ):
+                with self.assertRaises(_DongleNeedsTakeoverError):
+                    await bridge._open_usb_hci()
+                self.assertEqual(cfg.dongle_instance_id, r"USB\VID_0BDA&PID_B851&MI_00\OLD_PORT")
+                save_mock.assert_not_called()
+
+            # 4. Matching 0bda:b851 present with WinUSB on the SAME instance_id -> retries once and succeeds
+            fake_tr = object()
+            open_mock = mock.AsyncMock(side_effect=[RuntimeError("settling"), RuntimeError("settling!"), fake_tr])
+            save_same = mock.Mock()
+            with (
+                mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                mock.patch("misay.ble_remote.open_transport", new=open_mock),
+                mock.patch("misay.ble_remote.save_config", new=save_same),
+                mock.patch(
+                    "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
+                    return_value=[
+                        {
+                            "vid": "0bda",
+                            "pid": "b851",
+                            "moniker": "usb:0bda:b851",
+                            "instance_id": r"USB\VID_0BDA&PID_B851&MI_00\OLD_PORT",
+                            "is_winusb": True,
+                        }
+                    ],
+                ),
+            ):
                 res = await bridge._open_usb_hci()
                 self.assertIs(res, fake_tr)
-                self.assertEqual(cfg.dongle_instance_id, r"USB\VID_0BDA&PID_B851&MI_00\NEW_WINUSB_PORT")
-                save_mock.assert_called_once()
+                self.assertEqual(cfg.dongle_instance_id, r"USB\VID_0BDA&PID_B851&MI_00\OLD_PORT")
+                save_same.assert_not_called()
+
+            # 5. Unrelated WinUSB dongle (different VID:PID) present while 0bda:b851 is absent
+            #    MUST NOT steal the other dongle
+            with (
+                mock.patch("misay.ble_remote.ensure_libusb_dll"),
+                mock.patch("misay.ble_remote.open_transport", new=mock.AsyncMock(side_effect=RuntimeError("not found"))),
+                mock.patch(
+                    "misay.ble_remote.winusb_manager.list_bluetooth_usb_dongles",
+                    return_value=[
+                        {
+                            "vid": "0bda",
+                            "pid": "8771",
+                            "moniker": "usb:0bda:8771",
+                            "instance_id": r"USB\VID_0BDA&PID_8771\OTHER_WINUSB",
+                            "is_winusb": True,
+                        }
+                    ],
+                ),
+            ):
+                with self.assertRaises(_DongleDisconnectedError):
+                    await bridge._open_usb_hci()
 
         asyncio.run(_run())
 
