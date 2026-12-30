@@ -182,6 +182,11 @@
     { label: "撤销 (Ctrl+Z)", keys: ["lctrl", "z"], group: "系统与效率" },
     { label: "截图 (Win+Shift+S)", keys: ["lwin", "lshift", "s"], group: "系统与效率" },
     { label: "关闭 / 唤醒显示器（熄屏切换）", keys: ["system:display_sleep"], group: "系统与效率" },
+    { label: "切换语义虚空鼠", keys: ["mouse:toggle"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 语义磁吸跳转", keys: ["mouse:semantic"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 四象限二分瞬移", keys: ["mouse:quad"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 惯性微调滑屏", keys: ["mouse:glide"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 循环切换图层", keys: ["mouse:cycle_layer"], group: "虚空鼠标" },
   ];
 
   const MAC_ACTION_OPTIONS = [
@@ -216,6 +221,11 @@
     { label: "撤销 (⌘+Z)", keys: ["lcmd", "z"], group: "系统与效率" },
     { label: "截图 (⌘+⇧+4)", keys: ["lcmd", "lshift", "4"], group: "系统与效率" },
     { label: "关闭 / 唤醒显示器（熄屏切换）", keys: ["system:display_sleep"], group: "系统与效率" },
+    { label: "切换语义虚空鼠", keys: ["mouse:toggle"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 语义磁吸跳转", keys: ["mouse:semantic"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 四象限二分瞬移", keys: ["mouse:quad"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 惯性微调滑屏", keys: ["mouse:glide"], group: "虚空鼠标" },
+    { label: "虚空鼠 · 循环切换图层", keys: ["mouse:cycle_layer"], group: "虚空鼠标" },
   ];
 
   const KEY_DISPLAY = {
@@ -266,6 +276,11 @@
     "focus:input": "聚焦输入框",
     "focus:blur": "释放焦点",
     "system:display_sleep": "熄屏 / 亮屏",
+    "mouse:toggle": "切换虚空鼠",
+    "mouse:semantic": "虚空鼠·磁吸",
+    "mouse:quad": "虚空鼠·二分",
+    "mouse:glide": "虚空鼠·微调",
+    "mouse:cycle_layer": "虚空鼠·切层",
     play_pause: "播放/暂停",
     next_track: "下一曲",
     prev_track: "上一曲",
@@ -782,19 +797,28 @@
   }
 
   function selectSubtab(key) {
-    activeKeysSubtab = key === "focus" ? "focus" : "map";
+    activeKeysSubtab = key === "focus" ? "focus" : (key === "airmouse" ? "airmouse" : "map");
     const subMapBtn = document.getElementById("subtab-map");
     const subFocusBtn = document.getElementById("subtab-focus");
+    const subAmBtn = document.getElementById("subtab-airmouse");
     const subMapPanel = document.getElementById("subpanel-mappings");
     const subFocusPanel = document.getElementById("subpanel-focus");
+    const subAmPanel = document.getElementById("subpanel-airmouse");
+    const isMap = activeKeysSubtab === "map";
     const isFocus = activeKeysSubtab === "focus";
-    if (subMapBtn) subMapBtn.setAttribute("aria-selected", String(!isFocus));
+    const isAm = activeKeysSubtab === "airmouse";
+    if (subMapBtn) subMapBtn.setAttribute("aria-selected", String(isMap));
     if (subFocusBtn) subFocusBtn.setAttribute("aria-selected", String(isFocus));
-    if (subMapPanel) subMapPanel.hidden = isFocus;
+    if (subAmBtn) subAmBtn.setAttribute("aria-selected", String(isAm));
+    if (subMapPanel) subMapPanel.hidden = !isMap;
     if (subFocusPanel) subFocusPanel.hidden = !isFocus;
+    if (subAmPanel) subAmPanel.hidden = !isAm;
     if (isFocus && !windowsLoadedOnce && appState) {
       windowsLoadedOnce = true;
       refreshOpenWindows().catch(() => {});
+    }
+    if (isAm && appState) {
+      renderAirMouse();
     }
   }
 
@@ -844,6 +868,7 @@
 
   document.getElementById("subtab-map")?.addEventListener("click", () => selectSubtab("map"));
   document.getElementById("subtab-focus")?.addEventListener("click", () => selectSubtab("focus"));
+  document.getElementById("subtab-airmouse")?.addEventListener("click", () => selectSubtab("airmouse"));
 
   // Stepper expand/collapse
   function setExpandedStep(stepNum, manual = false) {
@@ -2357,11 +2382,318 @@
 
     renderMicModes();
     renderAcousticGestures();
+    renderAirMouse();
     renderPresets();
     if (!recordingTarget) renderMappings();
     renderFocusRules();
     renderSetup();
   }
+
+  // ── Semantic Air-Mouse ──
+  const AM_LAYER_FALLBACK = {
+    semantic: {
+      label: "语义磁吸",
+      short_label: "磁吸",
+      desc: "扫描按钮/链接/输入框，按方向键瞬移到目标中心",
+    },
+    quad: {
+      label: "四象限二分",
+      short_label: "二分",
+      desc: "十字框每次缩小一半，4～5 次命中 4K 屏任意像素",
+    },
+    glide: {
+      label: "惯性微调",
+      short_label: "微调",
+      desc: "短按精调像素，长按加速平滑滑屏与拖拽",
+    },
+  };
+  const AM_LAYER_ICONS = {
+    semantic: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M5 12H2M22 12h-3M12 5V2M12 22v-3"></path><circle cx="12" cy="12" r="7.5" stroke-dasharray="3 3"></circle></svg>',
+    quad: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="12" y1="3" x2="12" y2="21"></line><line x1="3" y1="12" x2="21" y2="12"></line></svg>',
+    glide: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-6 1.5L9.5 19z"></path></svg>',
+  };
+
+  async function saveAirMouse(patch, toastMsg = "") {
+    const cur = appState?.config?.air_mouse || {};
+    const next = { ...cur, ...patch };
+    const res = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ air_mouse: next }),
+    });
+    if (appState && res.state?.config?.air_mouse) {
+      appState.config.air_mouse = res.state.config.air_mouse;
+    } else if (appState) {
+      appState.config.air_mouse = next;
+    }
+    if (appState && res.state?.air_mouse_state) {
+      appState.air_mouse_state = res.state.air_mouse_state;
+    }
+    renderAirMouse();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function renderAirMouse() {
+    if (!appState) return;
+    const cfg = appState.config?.air_mouse || {
+      default_layer: "semantic",
+      glide_speed: 1.0,
+      nudge_px: 12,
+      scroll_step: 3,
+      show_overlay: true,
+      auto_exit_seconds: 120,
+      back_exits: true,
+    };
+    const st = appState.air_mouse_state || {};
+    const metaMap = appState.air_mouse_meta || AM_LAYER_FALLBACK;
+    const curLayer = st.active ? (st.layer || cfg.default_layer || "semantic") : (cfg.default_layer || "semantic");
+    const layerLabel = metaMap[curLayer]?.label || curLayer;
+    const layerShort = metaMap[curLayer]?.short_label || layerLabel;
+
+    const dockPill = document.getElementById("dock-airmouse-pill");
+    const dockTxt = document.getElementById("dock-airmouse-text");
+    if (dockPill) {
+      dockPill.hidden = !st.active;
+      dockPill.classList.toggle("is-dragging", Boolean(st.dragging));
+      if (dockTxt) {
+        dockTxt.textContent = st.dragging ? "虚空鼠 · 拖拽中" : `虚空鼠 · ${layerShort}`;
+      }
+    }
+
+    const chkActive = document.getElementById("chk-am-active");
+    if (chkActive) chkActive.checked = Boolean(st.active);
+
+    const badge = document.getElementById("am-status-badge");
+    if (badge) {
+      if (st.active && st.dragging) {
+        badge.className = "badge badge-ok";
+        badge.textContent = "拖拽锁定中";
+      } else if (st.active) {
+        badge.className = "badge badge-accent";
+        badge.textContent = `运行中 · ${layerLabel}`;
+      } else {
+        badge.className = "badge badge-neutral";
+        badge.textContent = "未开启";
+      }
+    }
+
+    const sumEl = document.getElementById("am-target-summary");
+    if (sumEl && st.active) {
+      sumEl.textContent = st.target_name
+        ? `当前锁定：${st.target_name}`
+        : (st.target_count > 0 ? `已识别 ${st.target_count} 个可交互控件` : (st.hint || "已激活，按方向键移动"));
+    }
+
+    const grid = document.getElementById("am-layer-grid");
+    if (grid) {
+      grid.replaceChildren();
+      ["semantic", "quad", "glide"].forEach((lk) => {
+        const meta = metaMap[lk] || AM_LAYER_FALLBACK[lk];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mode-card";
+        btn.setAttribute("aria-pressed", String(curLayer === lk));
+
+        const iconBox = document.createElement("span");
+        iconBox.className = "mode-icon-box";
+        iconBox.setAttribute("aria-hidden", "true");
+        iconBox.innerHTML = AM_LAYER_ICONS[lk] || AM_LAYER_ICONS.semantic;
+
+        const copyEl = document.createElement("span");
+        copyEl.className = "mode-copy";
+        const title = document.createElement("strong");
+        title.textContent = meta.label;
+        const desc = document.createElement("span");
+        desc.textContent = meta.desc;
+        copyEl.append(title, desc);
+
+        btn.append(iconBox, copyEl, makeCheckBadge());
+        btn.addEventListener("click", async () => {
+          try {
+            await saveAirMouse({ default_layer: lk });
+            if (appState?.air_mouse_state?.active) {
+              const r = await api("/api/air-mouse/control", {
+                method: "POST",
+                body: JSON.stringify({ action: "set_layer", layer: lk }),
+              });
+              if (r.air_mouse_state) appState.air_mouse_state = r.air_mouse_state;
+              renderAirMouse();
+            }
+            showToast(`已切换虚空鼠图层为「${meta.label}」`);
+          } catch (err) {
+            showToast(`切换失败：${err.message}`);
+          }
+        });
+        grid.appendChild(btn);
+      });
+    }
+
+    const speed = Number(cfg.glide_speed ?? 1.0);
+    const speedEl = document.getElementById("slider-am-speed");
+    if (speedEl) {
+      speedEl.value = String(speed);
+      syncSliderPct(speedEl);
+    }
+    const speedVal = document.getElementById("am-speed-val");
+    if (speedVal) speedVal.textContent = `${speed.toFixed(1)}x`;
+
+    const nudge = Number(cfg.nudge_px ?? 12);
+    const nudgeEl = document.getElementById("slider-am-nudge");
+    if (nudgeEl) {
+      nudgeEl.value = String(nudge);
+      syncSliderPct(nudgeEl);
+    }
+    const nudgeVal = document.getElementById("am-nudge-val");
+    if (nudgeVal) nudgeVal.textContent = `${nudge} px`;
+
+    const scroll = Number(cfg.scroll_step ?? 3);
+    const scrollEl = document.getElementById("slider-am-scroll");
+    if (scrollEl) {
+      scrollEl.value = String(scroll);
+      syncSliderPct(scrollEl);
+    }
+    const scrollVal = document.getElementById("am-scroll-val");
+    if (scrollVal) scrollVal.textContent = `${scroll} 格`;
+
+    const timeout = Number(cfg.auto_exit_seconds ?? 120);
+    const timeoutEl = document.getElementById("slider-am-timeout");
+    if (timeoutEl) {
+      timeoutEl.value = String(timeout);
+      syncSliderPct(timeoutEl);
+    }
+    const timeoutVal = document.getElementById("am-timeout-val");
+    if (timeoutVal) timeoutVal.textContent = timeout === 0 ? "永不" : `${timeout} 秒`;
+
+    const chkOverlay = document.getElementById("chk-am-overlay");
+    if (chkOverlay) chkOverlay.checked = cfg.show_overlay !== false;
+    const chkBack = document.getElementById("chk-am-back-exits");
+    if (chkBack) chkBack.checked = cfg.back_exits !== false;
+  }
+
+  document.getElementById("chk-am-active")?.addEventListener("change", async (e) => {
+    const on = Boolean(e.target.checked);
+    try {
+      const r = await api("/api/air-mouse/control", {
+        method: "POST",
+        body: JSON.stringify({ action: on ? "enter" : "exit" }),
+      });
+      if (appState && r.air_mouse_state) appState.air_mouse_state = r.air_mouse_state;
+      renderAirMouse();
+      showToast(on ? "已进入语义虚空鼠模式" : "已退出语义虚空鼠模式");
+    } catch (err) {
+      e.target.checked = !on;
+      showToast(`切换失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-am-scan")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/air-mouse/targets");
+      const sumEl = document.getElementById("am-target-summary");
+      if (sumEl) {
+        sumEl.textContent = r.count > 0
+          ? `当前前台窗口共发现 ${r.count} 个可交互控件`
+          : "当前前台窗口暂无语义控件（可改用四象限二分）";
+      }
+      showToast(`扫描完成：${r.count || 0} 个控件`);
+    } catch (err) {
+      showToast(`扫描失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("slider-am-speed")?.addEventListener("input", (e) => {
+    const el = document.getElementById("am-speed-val");
+    if (el) el.textContent = `${Number(e.target.value).toFixed(1)}x`;
+  });
+  document.getElementById("slider-am-speed")?.addEventListener("change", async (e) => {
+    try {
+      await saveAirMouse({ glide_speed: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("slider-am-nudge")?.addEventListener("input", (e) => {
+    const el = document.getElementById("am-nudge-val");
+    if (el) el.textContent = `${e.target.value} px`;
+  });
+  document.getElementById("slider-am-nudge")?.addEventListener("change", async (e) => {
+    try {
+      await saveAirMouse({ nudge_px: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("slider-am-scroll")?.addEventListener("input", (e) => {
+    const el = document.getElementById("am-scroll-val");
+    if (el) el.textContent = `${e.target.value} 格`;
+  });
+  document.getElementById("slider-am-scroll")?.addEventListener("change", async (e) => {
+    try {
+      await saveAirMouse({ scroll_step: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("slider-am-timeout")?.addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    const el = document.getElementById("am-timeout-val");
+    if (el) el.textContent = v === 0 ? "永不" : `${v} 秒`;
+  });
+  document.getElementById("slider-am-timeout")?.addEventListener("change", async (e) => {
+    try {
+      await saveAirMouse({ auto_exit_seconds: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("chk-am-overlay")?.addEventListener("change", async (e) => {
+    try {
+      await saveAirMouse({ show_overlay: Boolean(e.target.checked) });
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("chk-am-back-exits")?.addEventListener("change", async (e) => {
+    try {
+      await saveAirMouse({ back_exits: Boolean(e.target.checked) });
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-am-bind-doubletap")?.addEventListener("click", async () => {
+    try {
+      await saveAcousticGestures(
+        { enabled: true, actions: { double_tap: ["mouse:toggle"] } },
+        "已绑定「轻敲两下」开关语义虚空鼠，并开启敲击感应"
+      );
+    } catch (err) {
+      showToast(`绑定失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-am-bind-power")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/mappings", {
+        method: "POST",
+        body: JSON.stringify({ token: "kbd:0x66", keys: ["mouse:toggle"] }),
+      });
+      if (appState) {
+        appState.config.button_mappings = r.button_mappings;
+        if (r.button_hold_behaviors) appState.button_hold_behaviors = r.button_hold_behaviors;
+      }
+      renderMappings();
+      showToast("已绑定「电源键」开关语义虚空鼠");
+    } catch (err) {
+      showToast(`绑定失败：${err.message}`);
+    }
+  });
 
   // ── Progress Console Helpers ──
   function resetProgress() {

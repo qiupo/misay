@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-FF6A13?style=flat-square" alt="项目首页"></a>
-  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.1.2-1e293b?style=flat-square" alt="版本 v1.1.2"></a>
+  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.2.0-1e293b?style=flat-square" alt="版本 v1.2.0"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.13+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" alt="MIT License"></a>
@@ -77,6 +77,7 @@
   - **任务视图 `Win+Tab`**：全屏查看所有窗口与虚拟桌面。
   - **单次 `Alt+Tab`**：单次切换回上一个窗口。
 - **窗口切换后自动聚焦与按窗口规则**：支持切换窗口后自动激活并聚焦目标输入框（`auto_input`），抖音/B站/快手/小红书/YouTube/播放器等默认仅激活窗口保留上下键刷视频（`window_only`），用户可按进程名/标题自定义规则或绑定 `focus:toggle`/`focus:input`/`focus:blur` 一键切换评论输入与刷视频。
+- **三层融合语义虚空鼠**：无需陀螺仪硬件，结合 Windows UIA / macOS `AXUIElement` 交互控件扫描与透明穿透悬浮层，支持 **语义磁吸跳转**、**四象限二分瞬移**（含撤销栈）、**惯性微调滑屏与长按拖拽锁定**，可通过托盘菜单、`按键与聚焦 → 虚空鼠` 子页签或 `mouse:toggle`（按键/敲壳手势）一键开关。
 
 ### 4. 独立原生窗口、安装向导、托盘与安全限制
 
@@ -227,7 +228,7 @@ python -m venv .venv
 # 启动控制面板与系统托盘
 .\.venv\Scripts\python.exe -m misay --tray
 
-# 构建独立 exe 与 Misay-Setup-1.1.2.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
+# 构建独立 exe 与 Misay-Setup-1.2.0.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
 
@@ -253,7 +254,7 @@ python3.13 -m venv .venv
 - **蓝牙连接**：
   - **推荐（T1）**：插入独立 Realtek USB 蓝牙棒（如 `RTL8851BU` / `RTL8761BU`），macOS 下直接通过 `libusb` + `Google Bumble` 免驱直通，**无需 `sudo`、不替换系统驱动，不影响 Mac 原有蓝牙键鼠/耳机**。纯 Type-C 接口的 Mac（如 Mac mini M4 / MacBook）需通过 USB-C 转 USB-A 转接头或扩展坞接入；当前尚未在无 USB-A 口的 M4 Mac mini 上完成外置蓝牙棒实机语音联调，欢迎有条件的开发者测试反馈。
   - **免蓝牙棒模式**：支持切换到 Mac 内置蓝牙（`CoreBluetooth` / `bleak`），2 / 2 Pro 可直连 ATVV 语音；需要全部 13 键或使用 4S 时，请切到独立 USB 蓝牙棒。
-- **已验证项（Mac mini / macOS 26.2）**：BlackHole 2ch 安装与 CoreAudio 默认外放保护（`Mac mini扬声器` 未被劫持）、原生 `WKWebView` 控制面板与菜单栏常驻、辅助功能权限引导与 `CGEvent` / `AXUIElement` 按键聚焦实现、`Misay.app` PyInstaller 打包与 ad-hoc 签名、159 项离线单元测试。
+- **已验证项（Mac mini / macOS 26.2）**：BlackHole 2ch 安装与 CoreAudio 默认外放保护（`Mac mini扬声器` 未被劫持）、原生 `WKWebView` 控制面板与菜单栏常驻、辅助功能权限引导与 `CGEvent` / `AXUIElement` 按键聚焦实现、`Misay.app` PyInstaller 打包与 ad-hoc 签名、194 项离线单元测试（含 3 项平台跳过）。
 - **按键注入与输入法**：通过 `CGEventPost` 支持微信输入法（`Fn` 按住 / `Fn+Space` 点按开关）、macOS 系统听写（双击 `Fn`）、`⌘+Tab` 智能连按切换及窗口自动聚焦（需在「系统设置 → 隐私与安全性 → 辅助功能」授权）。
 - **配置与插件目录**：`~/Library/Application Support/Misay/`（开机自启写入 `~/Library/LaunchAgents/com.misay.remotebridge.plist`）。
 

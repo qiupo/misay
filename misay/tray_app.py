@@ -58,6 +58,7 @@ class MisayTrayApp:
         get_autostart: Callable[[], bool],
         set_autostart: Callable[[bool], bool],
         on_config_changed: Optional[Callable[[], None]] = None,
+        air_mouse=None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         if pystray is None:
@@ -69,6 +70,7 @@ class MisayTrayApp:
         self._get_autostart = get_autostart
         self._set_autostart = set_autostart
         self._on_config_changed = on_config_changed
+        self.air_mouse = air_mouse
         self.logger = logger or logging.getLogger("misay.tray")
 
         self._icons = {
@@ -216,6 +218,20 @@ class MisayTrayApp:
 
         threading.Thread(target=_run, name="misay-autostart", daemon=True).start()
 
+    def _toggle_air_mouse(self, _icon, _item) -> None:
+        am = self.air_mouse
+        if am is None:
+            return
+
+        def _apply():
+            try:
+                am.handle_action("toggle")
+            except Exception as exc:
+                self.logger.warning("Air-mouse tray toggle failed: %r", exc)
+            self._schedule_menu_refresh(0.15)
+
+        threading.Thread(target=_apply, name="misay-airmouse-toggle", daemon=True).start()
+
     def _quit(self, _icon, _item) -> None:
         self.logger.info("Tray quit requested")
         self.ble_bridge.request_stop()
@@ -260,6 +276,12 @@ class MisayTrayApp:
                 "启用遥控器其他按键映射",
                 self._toggle_key_mapping,
                 checked=lambda _item: self.config.enable_key_mapping,
+            ),
+            pystray.MenuItem(
+                "语义虚空鼠模式",
+                self._toggle_air_mouse,
+                checked=lambda _item: bool(self.air_mouse is not None and self.air_mouse.active),
+                enabled=(lambda _item: self.air_mouse is not None),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("测试虚拟麦克风 (1秒提示音)", self._test_mic),

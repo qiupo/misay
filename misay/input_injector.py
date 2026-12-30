@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from misay.window_focus import (
     FOCUS_MODE_AUTO_INPUT,
     FocusResult,
+    Rect,
     WindowFocusHelper,
     _NoopFocusBackend,
 )
@@ -273,6 +274,30 @@ _SYSTEM_ACTION_MAP: Dict[str, str] = {
     "system:display_sleep": "display_sleep",
 }
 
+_MOUSE_ACTION_MAP: Dict[str, str] = {
+    "mouse:toggle": "toggle",
+    "mouse:semantic": "semantic",
+    "mouse:quad": "quad",
+    "mouse:glide": "glide",
+    "mouse:cycle_layer": "cycle_layer",
+}
+
+_MOUSE_ACTION_LABELS: Dict[str, Tuple[str, str]] = {
+    "toggle": ("虚空鼠开关", "开启或退出三层融合语义虚空鼠模式"),
+    "semantic": ("虚空鼠·磁吸", "进入或切换到 UIA/AX 语义磁吸跳转模式"),
+    "quad": ("虚空鼠·四象限", "进入或切换到四象限二分瞬移模式"),
+    "glide": ("虚空鼠·微调", "进入或切换到惯性平滑滑屏微调模式"),
+    "cycle_layer": ("虚空鼠·切层", "循环切换语义磁吸 / 四象限 / 惯性微调"),
+}
+
+
+def parse_mouse_action(keys: List[str]) -> Optional[str]:
+    """Parse ['mouse:toggle'] -> 'toggle', etc., or return None."""
+    if len(keys) != 1:
+        return None
+    raw = str(keys[0]).strip().lower()
+    return _MOUSE_ACTION_MAP.get(raw)
+
 
 def parse_focus_action(keys: List[str]) -> Optional[str]:
     """Parse ['focus:toggle'] -> 'toggle', ['focus:input'] -> 'input', ['focus:blur'] -> 'blur'."""
@@ -351,6 +376,16 @@ def classify_button_behavior(keys: List[str]) -> ButtonBehavior:
             trigger="display_sleep",
             badge="熄屏/亮屏",
             detail="切换关闭或唤醒显示器（亮屏时关闭，熄屏后再触发一次立即亮屏）",
+        )
+
+    mouse_act = parse_mouse_action(keys)
+    if mouse_act is not None:
+        badge, detail = _MOUSE_ACTION_LABELS.get(mouse_act, ("虚空鼠", "语义虚空鼠动作"))
+        return ButtonBehavior(
+            kind="mouse_action",
+            trigger=mouse_act,
+            badge=badge,
+            detail=detail,
         )
 
     if len(keys) == 1:
@@ -565,14 +600,53 @@ def describe_button_mappings_behavior(mappings: Dict[str, List[str]]) -> Dict[st
         out[tok] = {"kind": beh.kind, "badge": beh.badge, "detail": beh.detail}
     return out
 
+INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
 MAPVK_VK_TO_VSC = 0
 
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+WHEEL_DELTA = 120
+
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+MONITOR_DEFAULTTONEAREST = 2
+_DPI_AWARENESS_CONTEXT_PMV2 = c_void_p(-4)
+
 if sys.platform == "win32":
     ULONG_PTR = c_uint64 if sizeof(c_void_p) == 8 else c_uint32
+
+    class _POINT(Structure):
+        _fields_ = [("x", c_int32), ("y", c_int32)]
+
+    class _RECT(Structure):
+        _fields_ = [
+            ("left", c_int32),
+            ("top", c_int32),
+            ("right", c_int32),
+            ("bottom", c_int32),
+        ]
+
+    class _MONITORINFO(Structure):
+        _fields_ = [
+            ("cbSize", c_uint32),
+            ("rcMonitor", _RECT),
+            ("rcWork", _RECT),
+            ("dwFlags", c_uint32),
+        ]
 
     class _MOUSEINPUT(Structure):
         _fields_ = [
@@ -621,8 +695,23 @@ if sys.platform == "win32":
     _user32.SendInput.argtypes = [c_uint32, POINTER(_INPUT), c_int32]
     _user32.MapVirtualKeyW.restype = c_uint32
     _user32.MapVirtualKeyW.argtypes = [c_uint32, c_uint32]
+    _user32.GetCursorPos.restype = ctypes.c_bool
+    _user32.GetCursorPos.argtypes = [POINTER(_POINT)]
+    _user32.SetCursorPos.restype = ctypes.c_bool
+    _user32.SetCursorPos.argtypes = [c_int32, c_int32]
+    _user32.GetSystemMetrics.restype = c_int32
+    _user32.GetSystemMetrics.argtypes = [c_int32]
+    _user32.MonitorFromPoint.restype = c_void_p
+    _user32.MonitorFromPoint.argtypes = [_POINT, c_uint32]
+    _user32.GetMonitorInfoW.restype = ctypes.c_bool
+    _user32.GetMonitorInfoW.argtypes = [c_void_p, POINTER(_MONITORINFO)]
+    if hasattr(_user32, "SetThreadDpiAwarenessContext"):
+        _user32.SetThreadDpiAwarenessContext.restype = c_void_p
+        _user32.SetThreadDpiAwarenessContext.argtypes = [c_void_p]
 else:
     _INPUT = None  # type: ignore[assignment]
+    _POINT = None  # type: ignore[assignment]
+    _MONITORINFO = None  # type: ignore[assignment]
     _user32 = None
 
 
@@ -696,6 +785,7 @@ class InputInjector:
         self._display_state_provider: Optional[Callable[[], Optional[int]]] = display_state_provider
         self._display_hwnd_provider: Optional[Callable[[], Optional[int]]] = None
         self._display_assumed_off: bool = False
+        self._air_mouse: Any = None
         if focus_helper is not None:
             self._focus_helper = focus_helper
         elif type(self)._send_key is InputInjector._send_key:
@@ -716,6 +806,273 @@ class InputInjector:
         self, provider: Optional[Callable[[], Optional[int]]]
     ) -> None:
         self._display_hwnd_provider = provider
+
+    def set_air_mouse(self, controller: Any) -> None:
+        self._air_mouse = controller
+
+    def _is_isolated_test_injector(self) -> bool:
+        return type(self)._send_key is not InputInjector._send_key
+
+    def _win32_with_pmv2_dpi(self, fn: Callable[[], Any]) -> Any:
+        prev_ctx = None
+        setter = getattr(_user32, "SetThreadDpiAwarenessContext", None) if _user32 is not None else None
+        if setter is not None:
+            try:
+                prev_ctx = setter(_DPI_AWARENESS_CONTEXT_PMV2)
+            except Exception:
+                prev_ctx = None
+        try:
+            return fn()
+        finally:
+            if setter is not None and prev_ctx:
+                try:
+                    setter(prev_ctx)
+                except Exception:
+                    pass
+
+    def get_cursor_pos(self) -> Tuple[int, int]:
+        if self._is_isolated_test_injector():
+            return (0, 0)
+        if sys.platform == "win32" and _user32 is not None and _POINT is not None:
+            def _do() -> Tuple[int, int]:
+                pt = _POINT()
+                if _user32.GetCursorPos(ctypes.byref(pt)):
+                    return (int(pt.x), int(pt.y))
+                return (0, 0)
+
+            return self._win32_with_pmv2_dpi(_do)
+        if sys.platform == "darwin":
+            try:
+                import Quartz  # type: ignore[import-not-found]
+
+                ev = Quartz.CGEventCreate(None)
+                if ev is not None:
+                    loc = Quartz.CGEventGetLocation(ev)
+                    return (int(round(loc.x)), int(round(loc.y)))
+            except Exception:
+                pass
+        return (0, 0)
+
+    def get_virtual_screen_rect(self) -> Rect:
+        if self._is_isolated_test_injector():
+            return Rect(0, 0, 1920, 1080)
+        if sys.platform == "win32" and _user32 is not None:
+            def _do() -> Rect:
+                vx = int(_user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+                vy = int(_user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+                vw = int(_user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+                vh = int(_user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+                if vw <= 0 or vh <= 0:
+                    return Rect(0, 0, 1920, 1080)
+                return Rect(vx, vy, vx + vw, vy + vh)
+
+            return self._win32_with_pmv2_dpi(_do)
+        if sys.platform == "darwin":
+            try:
+                import Quartz  # type: ignore[import-not-found]
+
+                b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+                return Rect(
+                    int(round(b.origin.x)),
+                    int(round(b.origin.y)),
+                    int(round(b.origin.x + b.size.width)),
+                    int(round(b.origin.y + b.size.height)),
+                )
+            except Exception:
+                pass
+        return Rect(0, 0, 1920, 1080)
+
+    def get_active_monitor_rect(
+        self, x: Optional[int] = None, y: Optional[int] = None
+    ) -> Rect:
+        if self._is_isolated_test_injector():
+            return Rect(0, 0, 1920, 1080)
+        cx, cy = self.get_cursor_pos() if (x is None or y is None) else (int(x), int(y))
+        if sys.platform == "win32" and _user32 is not None and _POINT is not None and _MONITORINFO is not None:
+            def _do() -> Rect:
+                hmon = _user32.MonitorFromPoint(_POINT(cx, cy), MONITOR_DEFAULTTONEAREST)
+                if hmon:
+                    mi = _MONITORINFO()
+                    mi.cbSize = sizeof(_MONITORINFO)
+                    if _user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                        rc = mi.rcMonitor
+                        return Rect(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+                return self.get_virtual_screen_rect()
+
+            return self._win32_with_pmv2_dpi(_do)
+        if sys.platform == "darwin":
+            try:
+                import Quartz  # type: ignore[import-not-found]
+
+                err, ids, count = Quartz.CGGetDisplaysWithPoint((float(cx), float(cy)), 1, None, None)
+                did = ids[0] if (err == 0 and count and ids) else Quartz.CGMainDisplayID()
+                b = Quartz.CGDisplayBounds(did)
+                return Rect(
+                    int(round(b.origin.x)),
+                    int(round(b.origin.y)),
+                    int(round(b.origin.x + b.size.width)),
+                    int(round(b.origin.y + b.size.height)),
+                )
+            except Exception:
+                pass
+        return Rect(0, 0, 1920, 1080)
+
+    def mouse_move_abs(self, x: int, y: int, *, dragging: bool = False) -> bool:
+        if self.paused or self._is_isolated_test_injector():
+            return False
+        vs = self.get_virtual_screen_rect()
+        tx = max(vs.left, min(vs.right - 1, int(round(x))))
+        ty = max(vs.top, min(vs.bottom - 1, int(round(y))))
+        if sys.platform == "win32" and _user32 is not None and _INPUT is not None:
+            def _do() -> bool:
+                vw = max(2, vs.width)
+                vh = max(2, vs.height)
+                nx = int(round(((tx - vs.left) * 65535.0) / float(vw - 1)))
+                ny = int(round(((ty - vs.top) * 65535.0) / float(vh - 1)))
+                inp = _INPUT()
+                inp.type = INPUT_MOUSE
+                inp.u.mi.dx = max(0, min(65535, nx))
+                inp.u.mi.dy = max(0, min(65535, ny))
+                inp.u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+                sent = _user32.SendInput(1, ctypes.byref(inp), sizeof(_INPUT))
+                if sent != 1:
+                    return bool(_user32.SetCursorPos(tx, ty))
+                return True
+
+            ok = bool(self._win32_with_pmv2_dpi(_do))
+            if ok:
+                self._display_assumed_off = False
+            return ok
+        if sys.platform == "darwin":
+            try:
+                import Quartz  # type: ignore[import-not-found]
+
+                pt = (float(tx), float(ty))
+                Quartz.CGWarpMouseCursorPosition(pt)
+                ev_type = (
+                    Quartz.kCGEventLeftMouseDragged
+                    if dragging
+                    else Quartz.kCGEventMouseMoved
+                )
+                ev = Quartz.CGEventCreateMouseEvent(None, ev_type, pt, Quartz.kCGMouseButtonLeft)
+                if ev is not None:
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+                self._display_assumed_off = False
+                return True
+            except Exception as exc:
+                self.logger.debug("macOS mouse_move_abs failed: %r", exc)
+                return False
+        return False
+
+    def mouse_move_rel(self, dx: int, dy: int, *, dragging: bool = False) -> bool:
+        if self.paused or self._is_isolated_test_injector():
+            return False
+        cx, cy = self.get_cursor_pos()
+        return self.mouse_move_abs(cx + int(dx), cy + int(dy), dragging=dragging)
+
+    def mouse_button(self, button: str, is_up: bool) -> bool:
+        if self._is_isolated_test_injector():
+            return False
+        if not is_up and self.paused:
+            return False
+        btn = str(button).strip().lower()
+        if sys.platform == "win32" and _user32 is not None and _INPUT is not None:
+            flag_map = {
+                ("left", False): MOUSEEVENTF_LEFTDOWN,
+                ("left", True): MOUSEEVENTF_LEFTUP,
+                ("right", False): MOUSEEVENTF_RIGHTDOWN,
+                ("right", True): MOUSEEVENTF_RIGHTUP,
+                ("middle", False): MOUSEEVENTF_MIDDLEDOWN,
+                ("middle", True): MOUSEEVENTF_MIDDLEUP,
+            }
+            dw_flag = flag_map.get((btn, bool(is_up)))
+            if dw_flag is None:
+                return False
+            inp = _INPUT()
+            inp.type = INPUT_MOUSE
+            inp.u.mi.dwFlags = dw_flag
+            ok = _user32.SendInput(1, ctypes.byref(inp), sizeof(_INPUT)) == 1
+            if ok:
+                self._display_assumed_off = False
+            return ok
+        if sys.platform == "darwin":
+            try:
+                import Quartz  # type: ignore[import-not-found]
+
+                cx, cy = self.get_cursor_pos()
+                pt = (float(cx), float(cy))
+                spec = {
+                    "left": (
+                        Quartz.kCGEventLeftMouseDown,
+                        Quartz.kCGEventLeftMouseUp,
+                        Quartz.kCGMouseButtonLeft,
+                    ),
+                    "right": (
+                        Quartz.kCGEventRightMouseDown,
+                        Quartz.kCGEventRightMouseUp,
+                        Quartz.kCGMouseButtonRight,
+                    ),
+                    "middle": (
+                        Quartz.kCGEventOtherMouseDown,
+                        Quartz.kCGEventOtherMouseUp,
+                        Quartz.kCGMouseButtonCenter,
+                    ),
+                }.get(btn)
+                if spec is None:
+                    return False
+                ev_type = spec[1] if is_up else spec[0]
+                ev = Quartz.CGEventCreateMouseEvent(None, ev_type, pt, spec[2])
+                if ev is None:
+                    return False
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+                self._display_assumed_off = False
+                return True
+            except Exception as exc:
+                self.logger.debug("macOS mouse_button failed: %r", exc)
+                return False
+        return False
+
+    def mouse_click(self, button: str = "left", hold_ms: int = 18) -> bool:
+        if self.paused or self._is_isolated_test_injector():
+            return False
+        ok_down = self.mouse_button(button, False)
+        if not ok_down:
+            return False
+        if hold_ms > 0:
+            time.sleep(hold_ms / 1000.0)
+        return self.mouse_button(button, True)
+
+    def mouse_wheel(self, delta_notches: int) -> bool:
+        if self.paused or self._is_isolated_test_injector():
+            return False
+        notches = int(delta_notches)
+        if notches == 0:
+            return True
+        if sys.platform == "win32" and _user32 is not None and _INPUT is not None:
+            inp = _INPUT()
+            inp.type = INPUT_MOUSE
+            inp.u.mi.mouseData = c_uint32(notches * WHEEL_DELTA).value
+            inp.u.mi.dwFlags = MOUSEEVENTF_WHEEL
+            ok = _user32.SendInput(1, ctypes.byref(inp), sizeof(_INPUT)) == 1
+            if ok:
+                self._display_assumed_off = False
+            return ok
+        if sys.platform == "darwin":
+            try:
+                import Quartz  # type: ignore[import-not-found]
+
+                ev = Quartz.CGEventCreateScrollWheelEvent(
+                    None, Quartz.kCGScrollEventUnitLine, 1, notches * 3
+                )
+                if ev is None:
+                    return False
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+                self._display_assumed_off = False
+                return True
+            except Exception as exc:
+                self.logger.debug("macOS mouse_wheel failed: %r", exc)
+                return False
+        return False
 
     def _get_display_hwnd(self) -> Optional[int]:
         if self._display_hwnd_provider is None:
@@ -1266,6 +1623,13 @@ class InputInjector:
         beh = classify_button_behavior(keys)
         if beh.kind == "none":
             return False
+        if beh.kind == "mouse_action":
+            if self._air_mouse is None:
+                return False
+            with self._lock:
+                if self._sticky_modifiers:
+                    self._release_sticky_locked("mouse_action")
+            return bool(self._air_mouse.handle_action(beh.trigger))
         if beh.kind == "system_action":
             with self._lock:
                 if self._sticky_modifiers:
@@ -1285,11 +1649,25 @@ class InputInjector:
         if self.paused:
             return
         keys = mappings.get(token)
+        air_mouse = self._air_mouse
+        if air_mouse is not None and air_mouse.active:
+            if air_mouse.on_remote_button_press(token, keys):
+                return
         if not keys:
             return
 
         beh = classify_button_behavior(keys)
         if beh.kind == "none":
+            return
+
+        if beh.kind == "mouse_action":
+            if air_mouse is None:
+                return
+            with self._lock:
+                if self._sticky_modifiers:
+                    self._release_sticky_locked("mouse_action")
+                self._stop_all_repeats_locked()
+            air_mouse.handle_action(beh.trigger)
             return
 
         if beh.kind == "system_action":
@@ -1514,6 +1892,9 @@ class InputInjector:
                 return
 
     def on_button_release(self, token: str) -> None:
+        air_mouse = self._air_mouse
+        if air_mouse is not None and air_mouse.on_remote_button_release(token):
+            return
         with self._lock:
             was_sticky_token = token in self._sticky_repeat_tokens
             self._stop_repeat_locked(token)
@@ -1528,6 +1909,12 @@ class InputInjector:
                 self._arm_sticky_timer_locked()
 
     def release_all_held(self) -> None:
+        air_mouse = self._air_mouse
+        if air_mouse is not None:
+            try:
+                air_mouse.release_all()
+            except Exception:
+                pass
         with self._lock:
             self._cancel_pending_focus_locked()
             self._mod_switch_prev_hwnds.clear()

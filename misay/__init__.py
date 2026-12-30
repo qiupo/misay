@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
-__version__ = "1.1.2"
+__version__ = "1.2.0"
 
 REPO_OWNER = "qiupo"
 REPO_NAME = "misay"

@@ -25,6 +25,12 @@ from misay.acoustic_gestures import (
     AcousticGestureEngine,
     LocalMicGestureTester,
 )
+from misay.air_mouse import (
+    AIR_MOUSE_LAYERS,
+    AIR_MOUSE_LAYER_META,
+    SemanticAirMouseController,
+)
+from misay.air_mouse_overlay import create_air_mouse_overlay
 from misay.config import (
     DEFAULT_BUTTON_MAPPINGS,
     MIC_MODES,
@@ -33,6 +39,7 @@ from misay.config import (
     MisayConfig,
     get_platform_voice_presets,
     sanitize_acoustic_gestures,
+    sanitize_air_mouse,
     sanitize_focus_rules,
     save_config,
 )
@@ -141,6 +148,7 @@ class ControlPanelServer:
         on_config_changed: Optional[Callable[[], None]] = None,
         on_audio_bridge_updated: Optional[Callable[[Any], None]] = None,
         acoustic_engine: Optional[AcousticGestureEngine] = None,
+        air_mouse: Optional[SemanticAirMouseController] = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         self.config = config
@@ -169,6 +177,26 @@ class ControlPanelServer:
             logger=self.logger,
             on_stopped=self.broadcast_state,
         )
+        self._owns_air_mouse = air_mouse is None
+        if air_mouse is not None:
+            self.air_mouse: SemanticAirMouseController = air_mouse
+        else:
+            existing_am = getattr(input_injector, "_air_mouse", None)
+            if existing_am is not None:
+                self.air_mouse = existing_am
+                self._owns_air_mouse = False
+            else:
+                self.air_mouse = SemanticAirMouseController(
+                    config=getattr(config, "air_mouse", None),
+                    focus_helper=getattr(input_injector, "_focus_helper", None),
+                    mouse_driver=input_injector,
+                    overlay=create_air_mouse_overlay(logger=self.logger, force_noop=True),
+                    logger=self.logger,
+                )
+                if hasattr(input_injector, "set_air_mouse"):
+                    input_injector.set_air_mouse(self.air_mouse)
+        if self.air_mouse.on_state_change is None:
+            self.air_mouse.on_state_change = lambda _st: self.broadcast_state()
 
         self.token = secrets.token_urlsafe(16)
         self._ui_dir = resource_path("misay", "web_ui")
@@ -200,6 +228,8 @@ class ControlPanelServer:
     def stop(self) -> None:
         self._stop_evt.set()
         self.local_mic_tester.stop()
+        if self._owns_air_mouse:
+            self.air_mouse.stop()
         if self._owns_acoustic_engine:
             self.acoustic_engine.stop()
         ui_window.close_existing_ui_window()
@@ -333,11 +363,13 @@ class ControlPanelServer:
                 "auto_focus_after_switch": self.config.auto_focus_after_switch,
                 "focus_rules": self.config.focus_rules,
                 "acoustic_gestures": self.config.acoustic_gestures,
+                "air_mouse": getattr(self.config, "air_mouse", {}),
                 "log_raw_keys": self.config.log_raw_keys,
                 "setup_completed": self.config.setup_completed,
                 "button_mappings": self.config.button_mappings,
             },
             "acoustic_gesture_state": self.acoustic_engine.get_state_snapshot(),
+            "air_mouse_state": self.air_mouse.get_state_snapshot(),
             "button_hold_behaviors": describe_button_mappings_behavior(self.config.button_mappings),
             "active_preset": self.config.get_active_voice_preset(),
         }
@@ -394,6 +426,7 @@ class ControlPanelServer:
         data["repo_url"] = REPO_URL
         data["mic_modes"] = MIC_MODES
         data["acoustic_gesture_meta"] = ACOUSTIC_GESTURE_META
+        data["air_mouse_meta"] = AIR_MOUSE_LAYER_META
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
         data["remote_models"] = list_builtin_remote_catalog()
         data["plugins"] = describe_plugins()
@@ -575,6 +608,10 @@ class ControlPanelServer:
                     self._send_json(200, snap)
                     return
 
+                if path == "/api/air-mouse/targets":
+                    self._send_json(200, srv.air_mouse.scan_current_targets(force=True))
+                    return
+
                 if path == "/api/diagnostics":
                     from misay.diagnostics import collect_diagnostics, format_ai_diagnostic_markdown
 
@@ -727,6 +764,13 @@ class ControlPanelServer:
                         srv.config.acoustic_gestures = sanitize_acoustic_gestures(merged)
                         srv.acoustic_engine.configure(srv.config.acoustic_gestures)
                         acoustic_changed = True
+                    if "air_mouse" in body:
+                        merged_am = {
+                            **getattr(srv.config, "air_mouse", {}),
+                            **(body["air_mouse"] if isinstance(body["air_mouse"], dict) else {}),
+                        }
+                        srv.config.air_mouse = sanitize_air_mouse(merged_am)
+                        srv.air_mouse.configure(srv.config.air_mouse)
                     if "log_raw_keys" in body:
                         srv.config.log_raw_keys = bool(body["log_raw_keys"])
                     if "setup_completed" in body:
@@ -769,6 +813,29 @@ class ControlPanelServer:
                         srv.local_mic_tester.stop()
                         srv.broadcast_state()
                         self._send_json(200, {"ok": True, "active": False})
+                    return
+
+                if path == "/api/air-mouse/control":
+                    action = str(body.get("action", "")).strip().lower()
+                    layer = body.get("layer")
+                    if action == "toggle":
+                        st = srv.air_mouse.exit() if srv.air_mouse.active else srv.air_mouse.enter(layer=layer)
+                    elif action == "enter":
+                        st = srv.air_mouse.enter(layer=layer)
+                    elif action == "exit":
+                        st = srv.air_mouse.exit()
+                    elif action == "set_layer":
+                        if not isinstance(layer, str) or layer.strip().lower() not in AIR_MOUSE_LAYERS:
+                            self._send_json(400, {"ok": False, "error": "unknown_layer"})
+                            return
+                        st = srv.air_mouse.set_layer(layer)
+                    elif action == "cycle_layer":
+                        st = srv.air_mouse.cycle_layer()
+                    else:
+                        self._send_json(400, {"ok": False, "error": "unknown_action"})
+                        return
+                    srv.broadcast_state()
+                    self._send_json(200, {"ok": True, "air_mouse_state": st})
                     return
 
                 if path == "/api/mappings":

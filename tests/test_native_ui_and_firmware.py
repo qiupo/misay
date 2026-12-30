@@ -108,7 +108,7 @@ class TestIconAssets(unittest.TestCase):
     def test_draw_icon_uses_graphite_and_signal_palette(self):
         img = draw_icon(256).convert("RGBA")
         self.assertEqual(img.size, (256, 256))
-        pixels = list(img.getdata())
+        pixels = list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
         has_graphite = any(a > 240 and 20 <= r <= 48 and 20 <= g <= 48 and 22 <= b <= 52 for r, g, b, a in pixels)
         has_signal_orange = any(a > 240 and r > 220 and 70 <= g <= 150 and b < 60 for r, g, b, a in pixels)
         has_legacy_teal = any(a > 200 and abs(r - 15) <= 6 and abs(g - 118) <= 6 and abs(b - 110) <= 6 for r, g, b, a in pixels)

@@ -51,6 +51,8 @@ hiddenimports = [
     "misay.ui_window",
     "misay.window_focus",
     "misay.acoustic_gestures",
+    "misay.air_mouse",
+    "misay.air_mouse_overlay",
     "misay.atvv_protocol",
     "misay.hid_report_map",
     "misay.power_monitor",

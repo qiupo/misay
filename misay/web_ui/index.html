@@ -35,7 +35,7 @@
           <div class="brand-copy">
             <div class="brand-title-row">
               <span class="brand-title">Misay</span>
-              <span class="version-chip num" id="version-chip">v1.1.2</span>
+              <span class="version-chip num" id="version-chip">v1.2.0</span>
             </div>
             <span class="brand-subtitle">遥控器变无线麦</span>
           </div>
@@ -106,6 +106,11 @@
           <span id="dock-model-protocol" class="hardware-chip mono" hidden></span>
         </div>
 
+        <div id="dock-airmouse-pill" class="dock-airmouse-pill" hidden aria-live="polite">
+          <span class="dock-airmouse-dot" aria-hidden="true"></span>
+          <span id="dock-airmouse-text">虚空鼠 · 磁吸</span>
+        </div>
+
         <div id="battery-pill" class="dock-battery num" hidden aria-label="遥控器电量">
           <span class="bat-bars" aria-hidden="true">
             <span class="bat-bar"></span>
@@ -155,6 +160,7 @@
             <div class="segmented" role="tablist" aria-label="按键与聚焦视图切换">
               <button type="button" role="tab" class="seg-btn" id="subtab-map" aria-selected="true" data-subpanel="subpanel-mappings">按键映射</button>
               <button type="button" role="tab" class="seg-btn" id="subtab-focus" aria-selected="false" data-subpanel="subpanel-focus">窗口聚焦</button>
+              <button type="button" role="tab" class="seg-btn" id="subtab-airmouse" aria-selected="false" data-subpanel="subpanel-airmouse">虚空鼠</button>
             </div>
           </div>
 
@@ -828,6 +834,142 @@
                       </thead>
                       <tbody id="focus-rules-tbody"></tbody>
                     </table>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <!-- Sub-panel C: 语义虚空鼠 -->
+            <div id="subpanel-airmouse" role="tabpanel" aria-labelledby="subtab-airmouse" hidden>
+              <section id="airmouse-card" class="airmouse-workspace" aria-label="三层融合语义虚空鼠">
+                <div class="card am-master-bar">
+                  <div class="am-master-left">
+                    <label class="ag-master-switch">
+                      <input type="checkbox" role="switch" id="chk-am-active">
+                      <span class="ag-master-label">开启语义虚空鼠</span>
+                    </label>
+                    <span id="am-status-badge" class="badge badge-neutral">未开启</span>
+                  </div>
+                  <div class="button-row">
+                    <span id="am-target-summary" class="muted-text">零硬件改动，用方向键指哪打哪</span>
+                    <button type="button" id="btn-am-scan" class="btn btn-secondary btn-sm">刷新控件数</button>
+                  </div>
+                </div>
+
+                <div class="section-block section-gap">
+                  <div class="section-head">
+                    <h2 class="section-title">默认操控图层</h2>
+                    <span class="section-note">开启时默认进入选中的图层；虚空鼠激活期间按「主页键」可随时循环切换</span>
+                  </div>
+                  <div id="am-layer-grid" class="mode-grid"></div>
+                </div>
+
+                <div class="grid-12 section-gap">
+                  <div class="card col-7">
+                    <div class="card-head">
+                      <div class="card-title-group">
+                        <h2 class="card-title">手感与安全参数</h2>
+                      </div>
+                      <span class="muted-text">双击滑块恢复默认</span>
+                    </div>
+
+                    <div class="fader-stack">
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-am-speed" class="control-label">惯性滑屏速度</label>
+                          <span class="range-ends">稳 ←→ 快</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-am-speed" min="0.5" max="2.0" step="0.1" value="1.0" data-default="1.0">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="am-speed-val" class="value-cap num">1.0x</span>
+                        </div>
+                      </div>
+
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-am-nudge" class="control-label">短按精调步长</label>
+                          <span class="range-ends">单次微调像素</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-am-nudge" min="4" max="32" step="2" value="12" data-default="12">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="am-nudge-val" class="value-cap num">12 px</span>
+                        </div>
+                      </div>
+
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-am-scroll" class="control-label">音量键滚轮步长</label>
+                          <span class="range-ends">每次滚动行数</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-am-scroll" min="1" max="6" step="1" value="3" data-default="3">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="am-scroll-val" class="value-cap num">3 格</span>
+                        </div>
+                      </div>
+
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-am-timeout" class="control-label">空闲自动退出</label>
+                          <span class="range-ends">0 表示永不自动退出</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-am-timeout" min="0" max="300" step="30" value="120" data-default="120">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="am-timeout-val" class="value-cap num">120 秒</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="divider"></div>
+                    <div class="switch-list">
+                      <label class="switch-row switch-row-compact">
+                        <span class="switch-copy">
+                          <strong>显示屏幕悬浮引导框</strong>
+                          <small>绘制目标高亮框、四象限十字线和底部轻量提示条（鼠标可穿透）</small>
+                        </span>
+                        <input type="checkbox" role="switch" id="chk-am-overlay" checked>
+                      </label>
+                      <label class="switch-row switch-row-compact">
+                        <span class="switch-copy">
+                          <strong>返回键直接退出虚空鼠</strong>
+                          <small>四象限模式下优先撤销上一步缩框；关闭则发送浏览器后退，长按退出</small>
+                        </span>
+                        <input type="checkbox" role="switch" id="chk-am-back-exits" checked>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="card col-5">
+                    <div class="card-head">
+                      <h2 class="card-title">键位速查与一键绑定</h2>
+                    </div>
+
+                    <dl class="am-legend">
+                      <div><dt><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></dt><dd>磁吸跳转 / 缩框二分 / 滑屏微调</dd></div>
+                      <div><dt><kbd>OK</kbd></dt><dd>短按左键；长按锁定拖拽（再按放下）</dd></div>
+                      <div><dt><kbd>菜单</kbd></dt><dd>短按右键；长按切换图层</dd></div>
+                      <div><dt><kbd>音量±</kbd></dt><dd>上下滚动页面（支持长按连滚）</dd></div>
+                      <div><dt><kbd>主页</kbd></dt><dd>短按切层（磁吸 → 二分 → 微调）；长按退出</dd></div>
+                      <div><dt><kbd>返回</kbd></dt><dd>释放拖拽 / 四象限撤销 / 退出虚空鼠</dd></div>
+                    </dl>
+
+                    <div class="divider"></div>
+                    <div class="am-quick-binds">
+                      <span class="muted-text">快捷绑定开关方式：</span>
+                      <button type="button" id="btn-am-bind-doubletap" class="chip-btn">一键绑定「轻敲两下」开关虚空鼠</button>
+                      <button type="button" id="btn-am-bind-power" class="chip-btn">一键绑定「电源键」开关虚空鼠</button>
+                    </div>
                   </div>
                 </div>
               </section>

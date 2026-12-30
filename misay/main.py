@@ -467,6 +467,8 @@ def main(argv=None) -> int:
     )
 
     from misay.acoustic_gestures import AcousticGestureEngine
+    from misay.air_mouse import SemanticAirMouseController
+    from misay.air_mouse_overlay import create_air_mouse_overlay
     from misay.audio_bridge import VirtualMicBridge
     from misay.ble_remote import BleRemoteBridge
     from misay.input_injector import InputInjector
@@ -477,6 +479,14 @@ def main(argv=None) -> int:
         auto_focus_after_switch=cfg.auto_focus_after_switch,
         focus_rules=cfg.focus_rules,
     )
+    air_mouse = SemanticAirMouseController(
+        config=cfg.air_mouse,
+        focus_helper=injector._focus_helper,
+        mouse_driver=injector,
+        overlay=create_air_mouse_overlay(logger=logger),
+        logger=logger,
+    )
+    injector.set_air_mouse(air_mouse)
     acoustic_engine = AcousticGestureEngine(
         config=cfg.acoustic_gestures,
         input_injector=injector,
@@ -602,6 +612,7 @@ def main(argv=None) -> int:
             on_config_changed=_sync_ui_from_cfg,
             on_audio_bridge_updated=_on_audio_bridge_updated,
             acoustic_engine=acoustic_engine,
+            air_mouse=air_mouse,
             logger=logger,
         )
         web_server.start()
@@ -615,9 +626,20 @@ def main(argv=None) -> int:
             get_autostart=get_autostart_cached,
             set_autostart=set_autostart_live,
             on_config_changed=_sync_ui_from_cfg,
+            air_mouse=air_mouse,
             logger=logger,
         )
         tray_holder["app"] = app
+
+        def _on_air_mouse_state(_st):
+            app_obj = tray_holder.get("app")
+            if app_obj is not None:
+                app_obj._schedule_menu_refresh(0.15)
+            ws = web_holder.get("server")
+            if ws is not None:
+                ws.broadcast_state()
+
+        air_mouse.on_state_change = _on_air_mouse_state
 
         worker_holder: dict[str, Optional[threading.Thread]] = {"thread": None}
 
@@ -659,6 +681,7 @@ def main(argv=None) -> int:
             power_monitor.stop()
         if web_server is not None:
             web_server.stop()
+        air_mouse.stop()
         acoustic_engine.stop()
         injector.release_all_held()
         active_audio = audio_holder.get("bridge")

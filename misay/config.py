@@ -223,6 +223,47 @@ def sanitize_acoustic_gestures(raw: Any) -> Dict[str, Any]:
 
 VALID_PREFERRED_REMOTE_MODELS = ("auto", "xiaomi_4s", "xiaomi_2", "xiaomi_2_pro")
 
+AIR_MOUSE_LAYERS = ("semantic", "quad", "glide")
+
+DEFAULT_AIR_MOUSE: Dict[str, Any] = {
+    "default_layer": "semantic",
+    "glide_speed": 1.0,
+    "nudge_px": 12,
+    "scroll_step": 3,
+    "show_overlay": True,
+    "auto_exit_seconds": 120,
+    "back_exits": True,
+}
+
+
+def sanitize_air_mouse(raw: Any) -> Dict[str, Any]:
+    """Validate and normalize air_mouse configuration dict."""
+    out: Dict[str, Any] = dict(DEFAULT_AIR_MOUSE)
+    if not isinstance(raw, dict):
+        return out
+    layer = str(raw.get("default_layer") or out["default_layer"]).strip().lower()
+    if layer in AIR_MOUSE_LAYERS:
+        out["default_layer"] = layer
+    if "glide_speed" in raw:
+        out["glide_speed"] = round(_clamp_float(raw["glide_speed"], out["glide_speed"], 0.5, 2.0), 2)
+    if "nudge_px" in raw:
+        val = _clamp_optional_int(raw["nudge_px"], out["nudge_px"], 4, 32)
+        if val is not None:
+            out["nudge_px"] = val
+    if "scroll_step" in raw:
+        val = _clamp_optional_int(raw["scroll_step"], out["scroll_step"], 1, 6)
+        if val is not None:
+            out["scroll_step"] = val
+    if "show_overlay" in raw:
+        out["show_overlay"] = bool(raw["show_overlay"])
+    if "auto_exit_seconds" in raw:
+        val = _clamp_optional_int(raw["auto_exit_seconds"], out["auto_exit_seconds"], 0, 600)
+        if val is not None:
+            out["auto_exit_seconds"] = val
+    if "back_exits" in raw:
+        out["back_exits"] = bool(raw["back_exits"])
+    return out
+
 
 @dataclass
 class MisayConfig:
@@ -242,6 +283,9 @@ class MisayConfig:
     focus_rules: List[Dict[str, Any]] = field(default_factory=list)
     acoustic_gestures: Dict[str, Any] = field(
         default_factory=lambda: sanitize_acoustic_gestures(DEFAULT_ACOUSTIC_GESTURES)
+    )
+    air_mouse: Dict[str, Any] = field(
+        default_factory=lambda: sanitize_air_mouse(DEFAULT_AIR_MOUSE)
     )
     max_voice_seconds: float = 60.0
     log_raw_keys: bool = True
@@ -409,6 +453,9 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
 
     if "acoustic_gestures" in raw:
         cfg.acoustic_gestures = sanitize_acoustic_gestures(raw["acoustic_gestures"])
+
+    if "air_mouse" in raw:
+        cfg.air_mouse = sanitize_air_mouse(raw["air_mouse"])
 
     # Ensure firmware_path stays valid if an old path was moved during packaging/upgrade.
     if not cfg.firmware_path or not Path(cfg.firmware_path).exists():

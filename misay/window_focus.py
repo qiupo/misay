@@ -119,6 +119,14 @@ class FocusCandidate:
 
 
 @dataclass(frozen=True)
+class InteractiveElement:
+    control_type: int
+    name: str
+    rect: Rect
+    control_kind: str = ""
+
+
+@dataclass(frozen=True)
 class FocusResult:
     ok: bool
     action: str
@@ -142,20 +150,56 @@ UIA_CheckBoxControlTypeId = 50002
 UIA_ComboBoxControlTypeId = 50003
 UIA_EditControlTypeId = 50004
 UIA_HyperlinkControlTypeId = 50005
+UIA_ListItemControlTypeId = 50007
+UIA_MenuBarControlTypeId = 50010
 UIA_MenuItemControlTypeId = 50011
 UIA_RadioButtonControlTypeId = 50013
 UIA_SliderControlTypeId = 50015
 UIA_StatusBarControlTypeId = 50017
 UIA_TabItemControlTypeId = 50019
 UIA_TextControlTypeId = 50020
+UIA_TreeItemControlTypeId = 50023
 UIA_CustomControlTypeId = 50025
 UIA_GroupControlTypeId = 50026
+UIA_DataItemControlTypeId = 50029
 UIA_DocumentControlTypeId = 50030
 UIA_SplitButtonControlTypeId = 50031
 UIA_WindowControlTypeId = 50032
 UIA_PaneControlTypeId = 50033
 UIA_TitleBarControlTypeId = 50037
 UIA_SeparatorControlTypeId = 50038
+
+INTERACTIVE_UIA_CONTROL_TYPES: Tuple[int, ...] = (
+    UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId,
+    UIA_ComboBoxControlTypeId,
+    UIA_EditControlTypeId,
+    UIA_HyperlinkControlTypeId,
+    UIA_ListItemControlTypeId,
+    UIA_MenuItemControlTypeId,
+    UIA_RadioButtonControlTypeId,
+    UIA_SliderControlTypeId,
+    UIA_TabItemControlTypeId,
+    UIA_TreeItemControlTypeId,
+    UIA_DataItemControlTypeId,
+    UIA_SplitButtonControlTypeId,
+)
+
+UIA_CONTROL_TYPE_NAMES: Dict[int, str] = {
+    UIA_ButtonControlTypeId: "button",
+    UIA_CheckBoxControlTypeId: "checkbox",
+    UIA_ComboBoxControlTypeId: "combobox",
+    UIA_EditControlTypeId: "edit",
+    UIA_HyperlinkControlTypeId: "link",
+    UIA_ListItemControlTypeId: "listitem",
+    UIA_MenuItemControlTypeId: "menuitem",
+    UIA_RadioButtonControlTypeId: "radio",
+    UIA_SliderControlTypeId: "slider",
+    UIA_TabItemControlTypeId: "tab",
+    UIA_TreeItemControlTypeId: "treeitem",
+    UIA_DataItemControlTypeId: "dataitem",
+    UIA_SplitButtonControlTypeId: "splitbutton",
+}
 
 UIA_ControlTypePropertyId = 30003
 UIA_IsKeyboardFocusablePropertyId = 30009
@@ -366,6 +410,7 @@ IGNORED_DESKTOP_CLASSES = {
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
     "NotifyIconOverflowWindow",
+    "MisayAirMouseOverlay",
 }
 
 PICKER_EXCLUDED_CLASSES = IGNORED_DESKTOP_CLASSES | SWITCHER_WINDOW_CLASSES | {
@@ -1125,6 +1170,9 @@ class _NoopFocusBackend:
     def find_input_candidates(self, hwnd: int) -> List[FocusCandidate]:
         return []
 
+    def find_interactive_elements(self, hwnd: int, max_elements: int = 180) -> List[InteractiveElement]:
+        return []
+
     def release_candidates(self, candidates: Sequence[FocusCandidate]) -> None:
         return None
 
@@ -1780,6 +1828,104 @@ class _Win32UiaFocusBackend:
             if isinstance(cand.handle, c_void_p):
                 _com_release(cand.handle)
 
+    def find_interactive_elements(
+        self, hwnd: int, max_elements: int = 180
+    ) -> List[InteractiveElement]:
+        uia = self._get_uia()
+        if uia is None or not hwnd or max_elements <= 0:
+            return []
+        root = c_void_p()
+        arr = c_void_p()
+        to_release: List[c_void_p] = []
+        elements: List[InteractiveElement] = []
+        try:
+            efh = _vtable_fn(
+                uia, _VTBL_UIA_ELEMENT_FROM_HANDLE, c_int32, c_void_p, POINTER(c_void_p)
+            )
+            if efh(uia, c_void_p(hwnd), byref(root)) != 0 or not root.value:
+                return []
+
+            c_type_or = c_void_p()
+            for ct in INTERACTIVE_UIA_CONTROL_TYPES:
+                cond = self._create_i4_cond(uia, UIA_ControlTypePropertyId, ct)
+                if not cond.value:
+                    continue
+                to_release.append(cond)
+                if not c_type_or.value:
+                    c_type_or = cond
+                else:
+                    combined = self._combine_cond(uia, _VTBL_UIA_CREATE_OR_CONDITION, c_type_or, cond)
+                    if not combined.value:
+                        continue
+                    to_release.append(combined)
+                    c_type_or = combined
+
+            c_enabled = self._create_bool_cond(uia, UIA_IsEnabledPropertyId, True)
+            if c_enabled.value:
+                to_release.append(c_enabled)
+            c_visible = self._create_bool_cond(uia, UIA_IsOffscreenPropertyId, False)
+            if c_visible.value:
+                to_release.append(c_visible)
+
+            if not (c_type_or.value and c_enabled.value and c_visible.value):
+                return []
+
+            c_a1 = self._combine_cond(uia, _VTBL_UIA_CREATE_AND_CONDITION, c_type_or, c_enabled)
+            if not c_a1.value:
+                return []
+            to_release.append(c_a1)
+            c_final = self._combine_cond(uia, _VTBL_UIA_CREATE_AND_CONDITION, c_a1, c_visible)
+            if not c_final.value:
+                return []
+            to_release.append(c_final)
+
+            find_all = _vtable_fn(
+                root, _VTBL_ELEM_FIND_ALL, c_int32, c_int32, c_void_p, POINTER(c_void_p)
+            )
+            if find_all(root, TreeScope_Descendants, c_final, byref(arr)) != 0 or not arr.value:
+                return []
+
+            length = c_int32(0)
+            get_len = _vtable_fn(arr, _VTBL_ARR_GET_LENGTH, c_int32, POINTER(c_int32))
+            if get_len(arr, byref(length)) != 0:
+                return []
+
+            count = min(int(max_elements), max(0, int(length.value)))
+            get_elem = _vtable_fn(arr, _VTBL_ARR_GET_ELEMENT, c_int32, c_int32, POINTER(c_void_p))
+            for i in range(count):
+                el = c_void_p()
+                if get_elem(arr, i, byref(el)) != 0 or not el.value:
+                    continue
+                try:
+                    rect = self._get_rect_prop(el)
+                    if rect.width <= 0 or rect.height <= 0:
+                        continue
+                    ctype = self._get_i32_prop(el, _VTBL_ELEM_GET_CONTROL_TYPE, 0)
+                    name = self._get_bstr_prop(el, _VTBL_ELEM_GET_NAME).strip()
+                    if len(name) > 80:
+                        name = name[:79] + "…"
+                    elements.append(
+                        InteractiveElement(
+                            control_type=ctype,
+                            name=name,
+                            rect=rect,
+                            control_kind=UIA_CONTROL_TYPE_NAMES.get(ctype, "control"),
+                        )
+                    )
+                except Exception:
+                    pass
+                finally:
+                    _com_release(el)
+            return elements
+        except Exception as exc:
+            self.logger.debug("UIA find_interactive_elements failed: %r", exc)
+            return []
+        finally:
+            _com_release(arr)
+            for p in reversed(to_release):
+                _com_release(p)
+            _com_release(root)
+
     def uia_set_focus(self, cand: FocusCandidate) -> bool:
         elem = cand.handle
         if not isinstance(elem, c_void_p) or not elem.value:
@@ -2130,6 +2276,69 @@ class _MacAccessibilityFocusBackend:
                     queue.append(ch)
         return out
 
+    def find_interactive_elements(
+        self, hwnd: int, max_elements: int = 180
+    ) -> List[InteractiveElement]:
+        if not hwnd or not self._trusted() or max_elements <= 0:
+            return []
+        ax_app = self._ax_app(hwnd)
+        root_win = self._ax_get(ax_app, "AXFocusedWindow")
+        if root_win is None:
+            wins = self._ax_get(ax_app, "AXWindows")
+            if wins:
+                root_win = wins[0]
+        if root_win is None:
+            return []
+        role_map = {
+            "AXButton": (UIA_ButtonControlTypeId, "button"),
+            "AXLink": (UIA_HyperlinkControlTypeId, "link"),
+            "AXTextField": (UIA_EditControlTypeId, "edit"),
+            "AXTextArea": (UIA_EditControlTypeId, "edit"),
+            "AXSearchField": (UIA_EditControlTypeId, "edit"),
+            "AXCheckBox": (UIA_CheckBoxControlTypeId, "checkbox"),
+            "AXRadioButton": (UIA_RadioButtonControlTypeId, "radio"),
+            "AXPopUpButton": (UIA_ComboBoxControlTypeId, "combobox"),
+            "AXComboBox": (UIA_ComboBoxControlTypeId, "combobox"),
+            "AXMenuItem": (UIA_MenuItemControlTypeId, "menuitem"),
+            "AXMenuButton": (UIA_SplitButtonControlTypeId, "splitbutton"),
+            "AXTab": (UIA_TabItemControlTypeId, "tab"),
+            "AXSlider": (UIA_SliderControlTypeId, "slider"),
+            "AXDisclosureTriangle": (UIA_TreeItemControlTypeId, "treeitem"),
+        }
+        out: List[InteractiveElement] = []
+        queue = [root_win]
+        visited = 0
+        while queue and len(out) < max_elements and visited < 500:
+            cur = queue.pop(0)
+            visited += 1
+            role = str(self._ax_get(cur, "AXRole") or "")
+            mapped = role_map.get(role)
+            if mapped is not None:
+                enabled = self._ax_get(cur, "AXEnabled")
+                if enabled is None or bool(enabled):
+                    rect = self._ax_rect(cur)
+                    if rect.width > 0 and rect.height > 0:
+                        name = str(
+                            self._ax_get(cur, "AXTitle")
+                            or self._ax_get(cur, "AXDescription")
+                            or ""
+                        ).strip()
+                        if len(name) > 80:
+                            name = name[:79] + "…"
+                        out.append(
+                            InteractiveElement(
+                                control_type=mapped[0],
+                                name=name,
+                                rect=rect,
+                                control_kind=mapped[1],
+                            )
+                        )
+            children = self._ax_get(cur, "AXChildren")
+            if children:
+                for ch in list(children)[:50]:
+                    queue.append(ch)
+        return out
+
     def release_candidates(self, candidates: Sequence[FocusCandidate]) -> None:
         return None
 
@@ -2278,6 +2487,41 @@ class WindowFocusHelper:
             item["source"] = src
             out.append(item)
         return out
+
+    def scan_interactive_elements(
+        self,
+        hwnd: int = 0,
+        *,
+        allow_wake: bool = True,
+        max_elements: int = 180,
+    ) -> Tuple[int, Rect, List[InteractiveElement]]:
+        """Scan visible interactive controls in the target (or foreground) window."""
+        if not self.enabled:
+            return (0, Rect(0, 0, 0, 0), [])
+        with self.backend.dpi_scope(), self.backend.uia_session():
+            target_hwnd = int(hwnd or self.backend.get_foreground_hwnd() or 0)
+            if not target_hwnd:
+                return (0, Rect(0, 0, 0, 0), [])
+            win_cls = self.backend.get_window_class(target_hwnd)
+            if is_ignored_desktop_window(win_cls) or self.backend.is_minimized(target_hwnd):
+                return (target_hwnd, Rect(0, 0, 0, 0), [])
+            win_rect = self.backend.get_window_rect(target_hwnd)
+            if win_rect.width <= 0 or win_rect.height <= 0:
+                return (target_hwnd, win_rect, [])
+            finder = getattr(self.backend, "find_interactive_elements", None)
+            if finder is None:
+                return (target_hwnd, win_rect, [])
+            elems = list(finder(target_hwnd, max_elements=max_elements))
+            if (
+                len(elems) < 3
+                and allow_wake
+                and any((win_cls or "").startswith(pfx) for pfx in LAZY_UIA_CLASSES_PREFIX)
+            ):
+                if hasattr(self.backend, "wake_uia_tree"):
+                    self.backend.wake_uia_tree(target_hwnd)
+                time.sleep(0.12)
+                elems = list(finder(target_hwnd, max_elements=max_elements))
+            return (target_hwnd, win_rect, elems)
 
     def _get_editable_focused(
         self, target_pid: int, window_rect: Rect
