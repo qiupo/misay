@@ -11,7 +11,7 @@
 <p>
   <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-FF6A13?style=flat-square" alt="项目首页"></a>
   <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.2.0-1e293b?style=flat-square" alt="版本 v1.2.0"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%7C%20macOS-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64 / macOS">
   <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.13+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" alt="MIT License"></a>
 </p>
@@ -66,7 +66,25 @@
 - 支持自定义录制语音快捷键（按住触发或点按切换可选）。
 - `SendInput` 同时填充 `wVk` 与 `wScan`（不启用 `KEYEVENTF_SCANCODE`），保留左右修饰键身份以兼容输入法 `WH_KEYBOARD_LL` 全局钩子。
 
-### 3. 可视化按键映射与多窗口切换
+### 3. 声学手势：敲击与吹气（4S 专属）
+
+- 无需陀螺仪硬件：复用小米电视 4S 的 16 kHz MEMS 硅麦，通过纯 NumPy 频谱特征检测待机手势，支持 **轻敲两下**、**轻敲三下**、**轻敲四下**、**吹一口气**。
+- 可将任意手势绑定至 **开关语义虚空鼠（`mouse:toggle`）**、**输入框聚焦/失焦（`focus:toggle`）**、**关闭/唤醒显示器**、**智能切窗**、**播放/暂停**、**静音** 等动作。
+- 控制面板「**敲击与吹气**」页提供「敲击感应 / 吹气感应」双实时强度条与 **「用电脑麦克风试玩」**（90 秒自动关闭），2 / 2 Pro 用户也可借此体验完整手势效果。
+
+### 4. 三层融合语义虚空鼠（v1.2.0）
+
+经只读全量 GATT 探针验证（见 [docs/XIAOMI_4S_GATT_MAP.md](docs/XIAOMI_4S_GATT_MAP.md)），小米 4S 遥控器并无隐藏 IMU 或原生鼠标报告，因此 Misay 采用零硬件改动的软件三层融合方案，搭配透明点击穿透悬浮层：
+
+| 图层 | 交互方式 | 适用场景 |
+| --- | --- | --- |
+| **语义磁吸**（默认） | 扫描当前窗口的按钮、链接、输入框和标签页（Windows UIA / macOS `AXUIElement`），按方向键直接瞬移至目标中心 | 浏览器、设置面板、办公软件 |
+| **四象限二分** | 屏幕十字框按方向键逐次缩小一半，4～5 次即可命中 4K 屏任意像素，支持返回键撤销栈 | 游戏、画布、无障碍树盲区 |
+| **惯性微调** | 短按精调像素，长按按加速度曲线平滑滑屏，配合 **OK 长按** 稳稳拖拽锁定 | 滑块、框选、精细定位 |
+
+激活期间按 **主页键** 可随时循环切换图层；支持通过 **系统托盘菜单**、**「按键与聚焦 → 虚空鼠」** 子页签或将 `mouse:toggle` 绑定至按键 / 敲壳手势一键开关。
+
+### 5. 可视化按键映射、智能切窗与自动聚焦
 
 - 控制面板左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与实时键盘录制（录制期间自动暂停桌面按键注入）。
 - 支持一键恢复默认映射或单独禁用按键（电源键默认禁用）。
@@ -77,17 +95,17 @@
   - **任务视图 `Win+Tab`**：全屏查看所有窗口与虚拟桌面。
   - **单次 `Alt+Tab`**：单次切换回上一个窗口。
 - **窗口切换后自动聚焦与按窗口规则**：支持切换窗口后自动激活并聚焦目标输入框（`auto_input`），抖音/B站/快手/小红书/YouTube/播放器等默认仅激活窗口保留上下键刷视频（`window_only`），用户可按进程名/标题自定义规则或绑定 `focus:toggle`/`focus:input`/`focus:blur` 一键切换评论输入与刷视频。
-- **三层融合语义虚空鼠**：无需陀螺仪硬件，结合 Windows UIA / macOS `AXUIElement` 交互控件扫描与透明穿透悬浮层，支持 **语义磁吸跳转**、**四象限二分瞬移**（含撤销栈）、**惯性微调滑屏与长按拖拽锁定**，可通过托盘菜单、`按键与聚焦 → 虚空鼠` 子页签或 `mouse:toggle`（按键/敲壳手势）一键开关。
 
-### 4. 独立原生窗口、安装向导、托盘与安全限制
+### 6. 独立原生窗口、连接向导、托盘与安全限制
 
-- 独立桌面设置窗口（基于系统自带 Edge WebView2 / `pywebview` 子进程，使用 Misay 专属应用与任务栏图标，若系统缺少 WebView2 则自动回退至 Edge `--app` 模式），后端仅监听 `127.0.0.1` + 随机 Token 鉴权，配合系统托盘常驻与开机自启。
-- 3 步安装向导：一键从 VB-Audio 官方源下载并静默安装 `VB-CABLE`、接管 WinUSB 蓝牙适配器、配对遥控器。
+- 独立桌面设置窗口（基于系统自带 Edge WebView2 / macOS `WKWebView` 的 `pywebview` 子进程，使用 Misay 专属应用与任务栏图标，若系统缺少 WebView2 则自动回退至 Edge `--app` 模式），侧栏分为 **语音控制**、**敲击与吹气**、**按键与聚焦**、**连接向导** 4 个分区。
+- 后端仅监听 `127.0.0.1` + 随机 Token 鉴权，配合系统托盘常驻与开机自启；Windows 开机自启改用 **Task Scheduler COM API（`Schedule.Service`）**，不再调用 `schtasks.exe` 闪框并降低杀软误报。
+- 3 步连接向导：一键从 VB-Audio 官方源下载并静默安装 `VB-CABLE`（macOS 为 `BlackHole 2ch`）、接管 WinUSB 蓝牙适配器、配对遥控器。
 - **网络接口保护**：代码层硬性屏蔽 Wi-Fi（如 `MI_02`）与有线网卡，仅允许接管蓝牙接口。
 - **默认外放保护**：安装 `VB-CABLE` 后立即校验并恢复原有的 Windows 默认播放设备，避免声音被路由至 `CABLE Input`。
 - **静默运行与回滚**：所有子进程通过 `CREATE_NO_WINDOW` 启动避免闪黑框，控制面板随时支持一键「恢复原厂蓝牙驱动」。
 
-### 5. 多蓝牙棒兼容、运行期固件引入与热插拔插件
+### 7. 多蓝牙棒兼容、运行期固件引入与热插拔插件
 
 - 安装包本身**不包含任何第三方闭源固件或驱动**，运行期按「本机缓存 → Windows DriverStore 自动提取 → `linux-firmware` 在线拉取 → 控制面板手动导入 `.dat/.bin`」多层获取 Realtek 固件。
 - 内置 `Realtek RTL8851BU`（`RTBTCore` v2）冷启动固件加载器，配合 `bumble.drivers.rtk` 支持 `RTL8761BU/BW` 等蓝牙棒。
@@ -130,7 +148,7 @@ flowchart LR
 ## 快速上手
 
 1. 前往 [GitHub Releases](https://github.com/qiupo/misay/releases) 直接下载干净单文件安装程序 `Misay-Setup-<版本>.exe` 并安装（由 GitHub Actions `windows-latest` 自动构建，**不包含**第三方闭源固件或驱动）。也可以在本地按下方 [从源码运行与打包](#从源码运行与打包) 自行构建。
-2. 在控制面板「安装向导与设备维护」中依次完成：
+2. 在控制面板「**连接向导**」中依次完成：
    - **第 1 步**：点击 **一键下载并安装 VB-CABLE**（首次自动从 VB-Audio 官方源下载并静默安装，默认外放自动受保护，`CABLE Output` 设为默认麦克风）。
    - **第 2 步**：选择独立 USB 蓝牙棒，点击 **接管此蓝牙棒**（自动从本机 DriverStore 提取或从 `linux-firmware` 在线获取固件，不影响 Wi-Fi 与有线网卡；离线环境也可点击「手动导入固件」）。
    - **第 3 步**：4S 按住横排「主页键 + 菜单键」约 2 秒；2 / 2 Pro 按住左列这两键 3–5 秒，直到顶部指示灯闪烁。配对后自动识别型号与协议。
@@ -142,7 +160,7 @@ flowchart LR
 
 如果你使用其他型号的蓝牙棒或遥控器，不需要修改主程序或重新打包 `Misay.exe`：
 
-1. 在控制面板「安装向导与设备维护 → 插件扩展 & AI 适配助手」点击 **「一键复制 AI 硬件诊断报告」**（自动将 Windows 用户名脱敏为 `C:\Users\<USER>`）。
+1. 在控制面板「**连接向导** → 插件扩展 & AI 适配助手」点击 **「一键复制 AI 硬件诊断报告」**（自动将 Windows 用户名脱敏为 `C:\Users\<USER>`）。
 2. 报告内已包含远端 GitHub 仓库与文档/模板直链，以及末尾第 7 节「离线兜底：插件接口速查」（无法访问 GitHub 时可直接参照）。搭配下方提示词发送给 AI。
 3. 将生成的 `.py` 文件放入 `%LOCALAPPDATA%\Misay\plugins\firmware\` 或 `remotes\`（文件名不要以 `_` 开头），重启 `Misay.exe` 即可生效。
 
@@ -207,7 +225,7 @@ flowchart LR
 <details>
 <summary><b>配置、配对密钥和日志存放在哪？</b></summary>
 
-位于 `%LOCALAPPDATA%\Misay\`（含 `config.json`、`bonds.json`、`misay.log` 与 `plugins\`），可通过控制面板第 3 页按钮直接打开。
+Windows 位于 `%LOCALAPPDATA%\Misay\`，macOS 位于 `~/Library/Application Support/Misay/`（含 `config.json`、`bonds.json`、`misay.log` 与 `plugins\`），可通过控制面板「**连接向导**」页按钮直接打开。
 </details>
 
 ---
@@ -263,10 +281,10 @@ python3.13 -m venv .venv
 ```text
 misay/              主程序（USB-HCI 蓝牙桥、mSBC 解码、按键注入与黏滞状态机、本地 Web UI）
 misay/plugins/      热插拔插件系统（firmware/ 固件插件 + remotes/ 遥控器协议插件 + 模板）
-docs/               GitHub Pages 首页、蓝牙棒兼容性指南、AI 适配开发指南
+docs/               GitHub Pages 官网、蓝牙棒兼容性指南、AI 适配开发指南、XIAOMI_4S_GATT_MAP.md
 packaging/          图标生成、PyInstaller spec、Inno Setup 7 脚本与构建脚本
 tests/              离线单元测试
-tools/              辅助调试脚本
+tools/              辅助调试脚本（含只读 GATT 探针 probe_gatt_full.py）
 AGENTS.md           项目架构与避坑规范
 ```
 

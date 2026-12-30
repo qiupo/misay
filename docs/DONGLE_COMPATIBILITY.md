@@ -54,7 +54,7 @@
 
 ## 三、随时恢复原厂驱动
 
-无论使用哪款蓝牙棒，都可以随时打开 **Misay 控制面板 → 安装向导 & 设备维护 → 恢复原厂蓝牙驱动**，或在命令行运行：
+无论使用哪款蓝牙棒，都可以随时打开 **Misay 控制面板 → 连接向导 → 恢复原厂蓝牙驱动**，或在命令行运行：
 
 ```powershell
 C:\misay\.venv\Scripts\python.exe C:\misay\tools\win_dongle_winusb.py restore

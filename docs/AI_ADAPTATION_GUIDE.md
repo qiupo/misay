@@ -19,7 +19,7 @@ Windows 的系统 WinUSB 直通可读取完整 13 键，不需额外内核驱动
 
 ## 0. 先采集本机硬件诊断报告
 
-- 图形界面：打开 **Misay 控制面板 → 安装向导 & 设备维护 → 一键复制 AI 硬件诊断报告**。
+- 图形界面：打开 **Misay 控制面板 → 连接向导 → 插件扩展 & AI 适配助手 → 一键复制 AI 硬件诊断报告**。
 - 命令行：
   ```powershell
   "C:\Program Files\Misay\Misay.exe" --diagnose-out report.md
@@ -40,7 +40,7 @@ Windows 的系统 WinUSB 直通可读取完整 13 键，不需额外内核驱动
    - 设置 `priority = 50`（小于内置 `100..140` 即可优先匹配）。
    - 在 `matches(self, info: ControllerVersionInfo) -> bool` 里根据诊断报告 / 日志中的 `company_identifier` 和 `lmp_subversion` 精准匹配。
    - 在 `async def ensure_loaded(self, host, info, ctx) -> str` 中使用 `host.send_command(hci.HCI_Command(parameters=..., op_code=...))` 下发固件或初始化命令，完成后返回 `"uploaded"`（若已是暖固件则返回 `"already_loaded"`）。
-3. 重启 `Misay.exe`，打开控制面板第 3 页「插件扩展 & AI 适配助手」确认插件已出现在列表且无加载错误。
+3. 重启 `Misay.exe`，打开控制面板「**连接向导** → 插件扩展 & AI 适配助手」确认插件已出现在列表且无加载错误。
 
 > **提示**：对于 Realtek 系列（如 `RTL8761BU`、`RTL8821C`、`RTL8852B`），Misay 在接管 WinUSB 前已自动把 DriverStore 中的 `rtl*.dat` 缓存到 `%LOCALAPPDATA%\Misay\firmware\rtk\`，插件里可直接通过 `ctx.cache_dir` 读取。
 
@@ -53,7 +53,11 @@ Windows 的系统 WinUSB 直通可读取完整 13 键，不需额外内核驱动
 - 海信、创维、索尼、华为等其他闲置电视蓝牙语音遥控器。
 
 **推荐步骤**：
-1. 先用探针脚本抓出新遥控器的 GATT 服务与特征值：
+1. 先用探针脚本抓出新遥控器的 GATT 服务与特征值（优先使用只读全量探针 `tools/probe_gatt_full.py`；小米 4S 已探明结果可参考 [docs/XIAOMI_4S_GATT_MAP.md](XIAOMI_4S_GATT_MAP.md)，**严禁**向未知厂商私有/OTA 句柄盲写）：
+   ```powershell
+   C:\misay\.venv\Scripts\python.exe tools\probe_gatt_full.py --moniker usb:<vid>:<pid> --target <MAC> --bond %LOCALAPPDATA%\Misay\bonds.json
+   ```
+   如需同时抓取按键与语音上报，也可配合：
    ```powershell
    C:\misay\.venv\Scripts\python.exe tools\win_ble_direct_voice.py pair-and-capture usb:<vid>:<pid> 45
    ```
@@ -78,6 +82,8 @@ Misay 的核心协议解析、mSBC 解码（PyAV）、ATVV IMA-ADPCM 解码、`T
 | 按键注入 | `input_injector.py` (Win32 `SendInput`) | `input_injector.py` (`CGEventPost` + `NSEvent` 媒体键, Accessibility 权限) | `uinput` / `ydotool` / `xdotool` |
 | 托盘/自启 | `tray_app.py` + `win_task_scheduler.py` (COM `Schedule.Service`) | `pystray` (`LSUIElement`) + `mac_platform.py` (`LaunchAgent`) | `pystray` + systemd user service |
 | 窗口自动聚焦 | `window_focus.py` (UIA COM) | `window_focus.py` (`ApplicationServices` AXUIElement) | AT-SPI2 / X11 / Wayland |
+| 声学手势 | `acoustic_gestures.py` (纯 NumPy 频谱检测) | 跨平台直接复用（4S 待机或电脑麦试玩） | 跨平台直接复用 |
+| 三层语义虚空鼠 | `air_mouse.py` + `air_mouse_overlay.py` (UIA + 分层透明窗) | `air_mouse.py` (`AXUIElement` + `CGEvent`) | AT-SPI2 / `uinput` + 透明悬浮层 |
 
 ---
 

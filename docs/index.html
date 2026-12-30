@@ -13,9 +13,9 @@
     } catch {}
   </script>
   <title>Misay · 小米遥控器无线麦与快捷键</title>
-  <meta name="description" content="把小米电视 4S、遥控器 2（RC001）或 2 Pro（RC003）用作 Windows / macOS 的无线麦克风与快捷键控制器。">
+  <meta name="description" content="把小米电视 4S、遥控器 2（RC001）或 2 Pro（RC003）用作 Windows / macOS 的无线麦克风、敲击吹气手势控制器与三层融合语义虚空鼠。">
   <meta property="og:title" content="Misay · 小米遥控器无线麦与快捷键">
-  <meta property="og:description" content="支持小米电视 4S、遥控器 2（RC001）与 2 Pro（RC003），提供无线语音输入、可视化按键映射和连接向导。">
+  <meta property="og:description" content="支持小米电视 4S、遥控器 2（RC001）与 2 Pro（RC003），提供无线语音输入、敲击吹气声学手势、三层融合语义虚空鼠、可视化按键映射与连接向导。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://qiupo.github.io/misay/">
   <link rel="icon" type="image/svg+xml" href="logo.svg">
@@ -46,6 +46,7 @@
 </head>
 <body>
   <header class="site-header">
+    <a href="#main-content" class="skip-link visually-hidden">跳至主要内容</a>
     <div class="container nav-inner">
       <a href="#top" class="brand" aria-label="Misay 首页">
         <span class="brand-mark" aria-hidden="true">
@@ -90,20 +91,24 @@
     </div>
   </header>
 
-  <main id="top">
+  <main id="main-content" tabindex="-1">
     <!-- Balanced 2-column Intro -->
     <section class="intro">
       <div class="container intro-grid">
         <div class="intro-copy">
           <h1 class="intro-title">Misay</h1>
-          <p class="intro-desc">把闲置的小米电视 4S、遥控器 2 或 2 Pro 用作电脑的无线麦克风。语音键用来说话，其余按键可分配给窗口切换、音量或常用快捷键。</p>
+          <p class="intro-desc">把闲置的小米电视 4S、遥控器 2 或 2 Pro 用作电脑的无线麦克风、敲击/吹气手势与语义虚空鼠。语音键用来说话，其余按键可分配给智能切窗、自动聚焦、音量或常用快捷键。</p>
           <div class="intro-actions">
-            <a href="https://github.com/qiupo/misay" class="btn btn-primary" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
+            <a href="https://github.com/qiupo/misay/releases/latest" class="btn btn-primary" target="_blank" rel="noopener noreferrer">下载 Windows 安装包 (v1.2.0)</a>
             <a href="#remotes" class="btn btn-secondary">查看支持型号</a>
           </div>
         </div>
 
         <dl class="spec-grid" aria-label="项目关键规格">
+          <div class="spec-cell">
+            <dt>最新版本</dt>
+            <dd>v1.2.0 · MIT 开源</dd>
+          </div>
           <div class="spec-cell">
             <dt>适配遥控器</dt>
             <dd>小米电视 4S / 遥控器 2 / 2 Pro</dd>
@@ -113,22 +118,18 @@
             <dd>Windows 10 / 11 · macOS</dd>
           </div>
           <div class="spec-cell">
-            <dt>4S 实测起流</dt>
-            <dd>143 ms 起流 · 0 丢帧</dd>
-          </div>
-          <div class="spec-cell">
-            <dt>扩展与协议</dt>
-            <dd>.py 热插拔插件 · MIT</dd>
+            <dt>核心能力</dt>
+            <dd>无线麦 · 敲击吹气 · 语义虚空鼠</dd>
           </div>
         </dl>
       </div>
     </section>
 
-    <!-- Balanced 1 + 2 + 2 Feature Grid -->
+    <!-- Balanced 1 + 1 + 2 + 2 Feature Grid -->
     <section id="features" class="section">
       <div class="container">
         <h2 class="section-title">功能列表</h2>
-        <p class="section-lead">目前包含以下 5 个模块，安装配置完成后常驻系统托盘运行。</p>
+        <p class="section-lead">目前包含以下 6 个模块，安装配置完成后常驻系统托盘运行。</p>
 
         <div class="feature-grid">
           <!-- Row 1: Full-width 2-col Audio Module -->
@@ -139,7 +140,7 @@
                 <ul class="feature-list">
                   <li>解码 16 kHz mSBC 或 IMA-ADPCM，并重采样至 48 kHz，送入 VB-CABLE 或 BlackHole 虚拟麦克风。</li>
                   <li>控制面板提供实时 VU 电平条、增益调节（<code>0.2x - 4.0x</code>）、松手尾音缓冲（防吞尾字）与 1 秒 440 Hz 测试音。</li>
-                  <li>4S 可按住、点按或常开；2 / 2 Pro 仅在按住语音键时收音，但可联动点按型语音输入法。</li>
+                  <li>4S 实测 <code>143 ms</code> 起流、<code>133.34 fps</code>、<code>0</code> 丢帧，支持按住、点按或常开；2 / 2 Pro 仅按住收音，但可联动点按型语音输入法。</li>
                 </ul>
               </div>
 
@@ -157,10 +158,51 @@
             </div>
           </article>
 
-          <!-- Row 2: 2 Equal Cards -->
+          <!-- Row 2: Full-width 2-col Semantic Air-Mouse Module -->
+          <article class="feature-card feature-wide">
+            <div class="wide-columns wide-align-center">
+              <div class="card-stack">
+                <h3 class="card-title">三层融合语义虚空鼠（v1.2.0）</h3>
+                <ul class="feature-list">
+                  <li>无需陀螺仪硬件：结合 Windows UIA / macOS <code>AXUIElement</code> 交互控件扫描与透明点击穿透悬浮层，实现零硬件改装的桌面指针控制。</li>
+                  <li>虚空鼠激活期间按「主页键」可随时在 3 个图层间循环切换，配合 <strong>OK 长按</strong>稳稳拖拽锁定。</li>
+                  <li>支持通过系统托盘菜单、「按键与聚焦 → 虚空鼠」子页签，或将 <code>mouse:toggle</code> 绑定至按键 / 敲壳手势一键开关。</li>
+                </ul>
+              </div>
+
+              <div class="mode-widget">
+                <div class="mode-tabs" role="group" aria-label="切换语义虚空鼠图层说明">
+                  <button type="button" class="mode-btn" data-airmouse-layer="semantic" aria-pressed="true">语义磁吸</button>
+                  <button type="button" class="mode-btn" data-airmouse-layer="quad" aria-pressed="false">四象限二分</button>
+                  <button type="button" class="mode-btn" data-airmouse-layer="glide" aria-pressed="false">惯性微调</button>
+                </div>
+                <div class="mode-panel" aria-live="polite">
+                  <p id="airmouse-layer-title" class="mode-panel-title">语义磁吸（默认）</p>
+                  <p id="airmouse-layer-desc" class="mode-panel-desc">扫描当前窗口的按钮、链接、输入框和标签页，按方向键直接瞬移到目标中心，适合浏览器、设置面板与办公软件。</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Row 3: 2 Equal Cards -->
+          <article class="feature-card">
+            <h3 class="card-title">声学手势：敲击与吹气（4S 专属）</h3>
+            <p class="card-body">复用 4S 的 16 kHz MEMS 硅麦，通过纯 NumPy 频谱特征检测待机手势，无需陀螺仪：</p>
+            <div class="chip-list">
+              <span class="chip">轻敲两下</span>
+              <span class="chip">轻敲三下</span>
+              <span class="chip">轻敲四下</span>
+              <span class="chip">吹一口气</span>
+            </div>
+            <ul class="feature-list">
+              <li>可绑定至开关虚空鼠（<code>mouse:toggle</code>）、一键熄屏/唤醒、聚焦/失焦（<code>focus:toggle</code>）、智能切窗、播放/暂停或静音。</li>
+              <li>控制面板「敲击与吹气」页提供双实时感应条与「用电脑麦克风试玩」（90 秒自动关闭），2 / 2 Pro 用户也能体验效果。</li>
+            </ul>
+          </article>
+
           <article class="feature-card">
             <h3 class="card-title">语音输入法快捷联动</h3>
-            <p class="card-body">在语音开始和结束时自动发送对应输入法快捷键，开箱内置 5 套预设：</p>
+            <p class="card-body">在语音开始和结束时自动发送对应输入法快捷键，开箱内置 5 套 Windows 预设：</p>
             <div class="chip-list">
               <span class="chip">Windows 语音输入 (Win+H)</span>
               <span class="chip">微信输入法 (Ctrl+Win)</span>
@@ -169,18 +211,18 @@
               <span class="chip">纯虚拟麦克风</span>
             </div>
             <ul class="feature-list">
-              <li>支持自定义语音快捷键录制，可选按住触发或点按切换模式。</li>
+              <li>macOS 支持微信输入法（<code>Fn</code> / <code>Fn+Space</code>）与系统听写（双击 <code>Fn</code>），也支持自定义快捷键录制。</li>
               <li><code>SendInput</code> 同时写入 <code>wVk</code> 与 <code>wScan</code>（不设 <code>KEYEVENTF_SCANCODE</code>），保留左右修饰键以兼容全局钩子。</li>
             </ul>
           </article>
 
+          <!-- Row 4: 2 Equal Cards -->
           <article class="feature-card">
-            <h3 class="card-title">按键映射与多窗口切换</h3>
+            <h3 class="card-title">按键映射、智能切窗与自动聚焦</h3>
             <ul class="feature-list">
-              <li>左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与键盘录制（录制期间自动暂停桌面按键注入）。</li>
-              <li>4S 有 11 个可映射键；2 / 2 Pro 有 12 个，TV / 直播键默认静音。三款的语音键都固定用于说话。</li>
-              <li>按动作自适应长按行为：方向键、翻页、退格、音量、撤销与窗口切换支持长按连发；确认、返回、静音、播放暂停与关闭标签单次触发防误触；空格长按保持按下状态。</li>
-              <li>内置 4 种窗口切换动作：</li>
+              <li>左侧实体遥控器图示实时高亮按下的键，右侧支持动作下拉与键盘录制（录制期间暂停桌面按键注入）。4S 有 11 个可映射键；2 / 2 Pro 有 12 个，TV / 直播键默认静音。</li>
+              <li>按动作自适应长按：方向键、翻页、退格、音量、撤销与切窗支持连发；确认、返回、静音与播放暂停单次触发；空格长按保持按下状态。</li>
+              <li>内置 4 种窗口切换动作（智能连按保持 <code>LAlt</code>，连按或方向键选窗，OK 切入、返回发 Esc、停按 1.4 秒自动释放）：</li>
             </ul>
             <div class="chip-list">
               <span class="chip">智能连按 Alt+Tab</span>
@@ -188,28 +230,16 @@
               <span class="chip">Win+Tab 任务视图</span>
               <span class="chip">单次 Alt+Tab</span>
             </div>
-            <p class="card-body">选择「智能连按 Alt+Tab」后，首次按下保持 LAlt 并点按 Tab，连按或用方向键可选第 3、4、5 个窗口；按 OK 释放 LAlt 切入（不误发回车），按返回先发 Esc 再松 LAlt，停按 1.4 秒自动释放。断连或开始语音输入时强制释放修饰键。</p>
-          </article>
-
-          <!-- Row 3: 2 Equal Cards -->
-          <article class="feature-card">
-            <h3 class="card-title">独立窗口、安装向导与安全机制</h3>
-            <ul class="feature-list">
-              <li>使用系统自带 Edge WebView2（<code>pywebview</code>）独立桌面窗口与专属任务栏图标（缺少 WebView2 时自动回退 Edge <code>--app</code>），后端仅监听 <code>127.0.0.1</code> + 随机 Token 鉴权。</li>
-              <li>3 步引导向导：首次一键从 VB-Audio 官方源下载并静默安装 VB-CABLE 虚拟麦、接管独立 USB 蓝牙棒（WinUSB）、配对遥控器。</li>
-              <li>代码层硬性屏蔽 Wi-Fi（如 <code>MI_02</code>）与有线网卡，只允许接管蓝牙接口。</li>
-              <li>安装 VB-CABLE 后立即校验并恢复原本的 Windows 默认外放扬声器，避免声音被切到 <code>CABLE Input</code>。</li>
-              <li>所有子进程隐藏控制台窗口执行，避免唤醒时闪黑框；支持随时一键恢复原厂蓝牙驱动。</li>
-            </ul>
+            <p class="card-body">支持按窗口规则自动聚焦输入框（<code>auto_input</code>）；抖音、B站、YouTube 等默认仅激活窗口（<code>window_only</code>）保留上下键刷视频，可绑 <code>focus:toggle</code> 一键切换。</p>
           </article>
 
           <article class="feature-card">
-            <h3 class="card-title">运行期固件引入与热插拔插件系统</h3>
+            <h3 class="card-title">原生独立窗口、安全护栏与热插拔插件</h3>
             <ul class="feature-list">
-              <li>安装包不包含任何第三方闭源固件或驱动；接管前自动从本机 Windows DriverStore 提取固件，缺失时自动从 <code>linux-firmware</code> 按需拉取，也支持控制面板手动导入 <code>.dat/.bin</code>。</li>
-              <li>内置 <code>Realtek RTL8851BU</code>（<code>RTBTCore</code> v2）冷启动固件加载器，配合 <code>bumble.drivers.rtk</code> 兼容 <code>RTL8761BU/BW</code> 等主流蓝牙棒。</li>
-              <li>支持将单文件 <code>.py</code> 插件放入 <code>%LOCALAPPDATA%\Misay\plugins\firmware\</code> 或 <code>remotes\</code>，重启生效且无需重打包 <code>Misay.exe</code>。</li>
-              <li>插件加载错误自动捕获隔离，不影响主程序运行；控制面板内置「一键复制 AI 硬件诊断报告」（自动隐藏 Windows 用户名）。</li>
+              <li>基于系统自带 Edge WebView2 / macOS <code>WKWebView</code>（<code>pywebview</code>）独立桌面窗口与专属图标（缺失时回退 Edge <code>--app</code>），后端仅监听 <code>127.0.0.1</code> + 随机 Token 鉴权。</li>
+              <li>Windows 开机自启采用 <strong>Task Scheduler COM API（<code>Schedule.Service</code>）</strong>，告别 <code>schtasks.exe</code> 闪框并降低杀软误报；所有子进程隐藏控制台执行。</li>
+              <li>硬性屏蔽 Wi-Fi（如 <code>MI_02</code>）与有线网卡，安装 VB-CABLE 后自动校验并恢复原默认外放扬声器，随时可一键恢复原厂蓝牙驱动。</li>
+              <li>安装包零闭源固件/驱动：运行期按「缓存 → DriverStore → <code>linux-firmware</code> → 手动导入」获取 Realtek 固件，支持单文件 <code>.py</code> 插件扩展与一键复制脱敏 AI 诊断报告。</li>
             </ul>
           </article>
         </div>
@@ -326,7 +356,7 @@
             </div>
             <button type="button" id="btn-copy-prompt" class="btn btn-primary btn-sm">复制提示词</button>
           </div>
-          <pre id="prompt-preview" class="prompt-pre"></pre>
+          <pre id="prompt-preview" class="prompt-pre" role="region" aria-label="AI 适配提示词预览" tabindex="0"><code id="prompt-code"></code></pre>
           <p id="copy-status" class="prompt-footnote" aria-live="polite"></p>
         </div>
       </div>
@@ -360,12 +390,16 @@
               <p class="faq-body">支持所有可从 Windows 默认麦克风（CABLE Output）录音的软件。内置 Win+H、微信输入法、豆包、Typeless 预设，也可录制自定义快捷键或切换为「纯虚拟麦克风」。</p>
             </details>
             <details>
+              <summary>没有陀螺仪，语义虚空鼠和敲击/吹气手势是怎么实现的？</summary>
+              <p class="faq-body">经只读全量 GATT 探针验证（见仓库 <code>docs/XIAOMI_4S_GATT_MAP.md</code>），小米电视 4S 遥控器并无隐藏 IMU 或原生鼠标报告。因此「敲击与吹气」复用 16 kHz MEMS 硅麦做纯 NumPy 频谱特征检测；「语义虚空鼠」则采用三层融合软件方案（Windows UIA / macOS AXUIElement 语义磁吸 + 四象限二分瞬移 + 惯性微调与长按拖拽），零硬件改装即可覆盖日常点按与画布盲区。</p>
+            </details>
+            <details>
               <summary>配置文件、配对密钥和日志存放在哪里？</summary>
-              <p class="faq-body">统一存放在 %LOCALAPPDATA%\Misay\（包含 config.json、bonds.json、misay.log 与 plugins\），可在控制面板第 3 页点击按钮直接打开。</p>
+              <p class="faq-body">Windows 统一存放在 <code>%LOCALAPPDATA%\Misay\</code>，macOS 存放在 <code>~/Library/Application Support/Misay/</code>（均含 <code>config.json</code>、<code>bonds.json</code>、<code>misay.log</code> 与 <code>plugins\</code>），可在控制面板「连接向导」页点击按钮直接打开。</p>
             </details>
             <details>
               <summary>如何还原被接管的蓝牙棒？</summary>
-              <p class="faq-body">打开 Misay 控制面板，在「安装向导与设备维护」中点击「恢复原厂蓝牙驱动」，即可切回 Windows 原生或厂商驱动。</p>
+              <p class="faq-body">打开 Misay 控制面板，在「连接向导」中点击「恢复原厂蓝牙驱动」，即可切回 Windows 原生或厂商驱动。</p>
             </details>
           </div>
         </div>
@@ -375,11 +409,12 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Misay · MIT License</span>
+      <span>Misay v1.2.0 · MIT License</span>
       <nav class="footer-links" aria-label="页脚链接">
         <a href="https://github.com/qiupo/misay" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
         <a href="https://github.com/qiupo/misay/releases" target="_blank" rel="noopener noreferrer">发布记录</a>
         <a href="https://github.com/qiupo/misay/blob/main/docs/DONGLE_COMPATIBILITY.md" target="_blank" rel="noopener noreferrer">蓝牙棒指南</a>
+        <a href="https://github.com/qiupo/misay/blob/main/docs/XIAOMI_4S_GATT_MAP.md" target="_blank" rel="noopener noreferrer">4S GATT 探明记录</a>
         <a href="https://github.com/qiupo/misay/blob/main/docs/AI_ADAPTATION_GUIDE.md" target="_blank" rel="noopener noreferrer">AI 适配指南</a>
         <a href="https://github.com/qiupo/misay/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 协议</a>
       </nav>

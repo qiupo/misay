@@ -60,7 +60,9 @@ See `docs/AI_ADAPTATION_GUIDE.md` for full examples, templates (`_template.py`),
 - `misay/winusb_manager.py` / `misay/vbcable_manager.py` / `misay/audio_policy.py`: Driver & audio policy layer.
 - `misay/web_server.py` + `misay/web_ui/`: Localhost authenticated HTTP/SSE control panel.
 - `misay/window_focus.py`: Post-window-switch activation, per-window focus rules, interactive UI element scanning, and `focus:toggle`/`input`/`blur` actions (Windows UIA COM + macOS `AXUIElement`).
+- `misay/acoustic_gestures.py`: Pure-NumPy 16 kHz MEMS mic tap/blow gesture detector (2/3/4-tap & blow) and local-mic playground.
 - `misay/air_mouse.py` + `misay/air_mouse_overlay.py`: 3-layer fusion Semantic Air-Mouse (`semantic` snap, `quad` bisect, `glide` acceleration + drag lock) and click-through layered overlay.
+- `misay/win_task_scheduler.py`: Windows Task Scheduler COM API (`Schedule.Service`) autostart manager with `schtasks` / PowerShell fallbacks.
 - `tools/probe_gatt_full.py` + `docs/XIAOMI_4S_GATT_MAP.md`: Read-only full GATT / `0x2A4B` HID Report Map explorer and verified Xiaomi 4S GATT map.
 - `misay/mac_platform.py`: macOS POSIX single-instance `flock`, Accessibility TCC checks, `proc_pidpath` PID verification, and `LaunchAgent` autostart.
 - `misay/mac_ble_corebluetooth.py`: macOS `CoreBluetooth` ATVV voice transport (`bleak`) with `0x1812` `BTLEServer` block detection.
