@@ -2409,14 +2409,6 @@ kbd {
   box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.9);
 }
 
-.rc-mic-matrix.is-live {
-  box-shadow: 0 0 12px var(--signal-glow);
-}
-
-.rc-mic-matrix.is-live span {
-  background: var(--signal);
-}
-
 .rc-top-row {
   width: 100%;
   display: flex;
@@ -3946,4 +3938,312 @@ dialog::backdrop {
   .led-seg.is-peak {
     background: Highlight;
   }
+}
+
+/* Multi-remote hardware bench */
+.dock-model {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.hardware-chip,
+.mode-hardware-tag {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--well);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.dock-battery { gap: 6px; justify-content: flex-start; }
+.bat-bar { width: 8px; }
+.battery-power {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  margin-inline-start: auto;
+  color: var(--ok-text);
+  white-space: nowrap;
+  font-weight: 650;
+}
+.dock-battery.is-charging .bat-bar.is-filled { background: var(--signal-strong); }
+.link-spec {
+  margin: 9px 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: 650;
+}
+.link-spec::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--signal-text);
+  border-radius: 2px;
+  margin-inline-end: 7px;
+}
+.hardware-notice {
+  margin: 10px 0 0;
+  border-inline-start: 3px solid var(--border-strong);
+  color: var(--text-2);
+}
+.hardware-notice.is-limited { border-inline-start-color: var(--signal-strong); }
+#mapping-transport-notice { margin: 0 0 10px; }
+#ag-remote-cap-notice { margin: 0; }
+.mode-card.has-hardware-tag { padding-top: 32px; }
+.mode-card.has-hardware-tag .mode-copy { padding-right: 0; }
+.mode-card.has-hardware-tag .mode-check { top: 8px; left: 12px; right: auto; width: 16px; height: 16px; }
+.mode-hardware-tag { position: absolute; inset: 7px 9px auto auto; }
+.mode-card[aria-disabled="true"] { background: var(--well); cursor: not-allowed; transform: none; box-shadow: none; }
+.mode-card[aria-disabled="true"] strong { color: var(--text-2); }
+.mode-card[aria-disabled="true"] .mode-icon-box { border: 1px solid var(--border); }
+.mode-card[aria-disabled="true"]:focus-visible { box-shadow: var(--focus-ring); }
+
+.remote-stage { padding: 13px; isolation: isolate; gap: 11px; }
+.stage-controls { display: grid; gap: 7px; width: 100%; }
+.stage-kicker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: var(--fs-micro);
+  font-weight: 650;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+#remote-identified { color: var(--ok-text); }
+#remote-identified::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 4px;
+  border-radius: 50%;
+  background: var(--ok-dot);
+  vertical-align: 1px;
+}
+.model-segments { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.model-segments .seg-btn { padding-inline: 6px; justify-content: center; white-space: nowrap; }
+.model-segments .seg-btn[aria-pressed="true"] {
+  background: var(--surface-raise);
+  box-shadow: var(--shadow-card);
+  color: var(--text-1);
+}
+.model-auto {
+  justify-self: start;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  padding: 2px 6px;
+  font: inherit;
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+.model-auto[aria-pressed="true"] { border-color: var(--border-strong); background: var(--surface); }
+.remote-plinth {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 337px;
+  padding: 8px 0;
+  border-radius: var(--r-well);
+  background:
+    radial-gradient(ellipse at 50% 43%, var(--surface) 0%, transparent 67%),
+    radial-gradient(circle, var(--border-strong) .65px, transparent .85px) 50% 50% / 9px 9px,
+    var(--well);
+  box-shadow: var(--shadow-well);
+}
+.remote-shell {
+  width: 106px;
+  height: 322px;
+  padding: 0;
+  display: block;
+  transform: none;
+  margin: 0;
+  border-radius: 49px 49px 44px 44px / 32px 32px 42px 42px;
+  border-color: #53555a;
+}
+.remote-shell .rc-mic-matrix { position: absolute; top: 13px; left: 50%; transform: translateX(-50%); }
+.remote-shell .rc-top-row { position: absolute; inset: 40px 16px auto; width: auto; margin: 0; }
+.remote-shell .rc-dpad { position: absolute; top: 76px; left: calc(50% - 41px); }
+.remote-shell .rc-nav-row { position: absolute; top: 172px; left: 50%; transform: translateX(-50%); gap: 5px; }
+.remote-shell[data-layout="xiaomi_4s"] .rc-voice { position: absolute; top: 210px; left: calc(50% - 36px); }
+.remote-shell .rc-vol-pill { position: absolute; width: 32px; top: 248px; left: calc(50% - 16px); }
+.remote-shell .rc-vol-btn { height: 23px; }
+.remote-shell .rc-brand-mark { position: absolute; left: 50%; bottom: 8px; margin: 0; transform: translateX(-50%); color: #bdbbb7; }
+.remote-shell .rc-indicator, .remote-shell .rc-nfc, .remote-shell .rc-usbc { display: none; }
+.remote-shell.is-recording[data-layout="xiaomi_4s"] .rc-mic-matrix { box-shadow: 0 0 12px var(--signal-glow); }
+.remote-shell.is-recording[data-layout="xiaomi_4s"] .rc-mic-matrix span { background: var(--signal); }
+.remote-shell .rc-btn.is-active, .remote-shell .rc-dir.is-active, .remote-shell .rc-ok.is-active, .remote-shell .rc-vol-btn.is-active { color: #19120f; }
+.remote-shell .rc-power:not(.is-active) { color: #ff9691; }
+.remote-shell .rc-ok { box-shadow: inset 0 2px 3px #0009; }
+.remote-shell .rc-ok:focus-visible { box-shadow: 0 0 0 2px #191a1d, 0 0 0 4px var(--signal); }
+.remote-shell .rc-vol-pill { overflow: visible; }
+.remote-shell .rc-vol-btn:first-child { border-radius: 20px 20px 4px 4px; }
+.remote-shell .rc-vol-btn:last-child { border-radius: 4px 4px 20px 20px; }
+
+.remote-shell:not([data-layout="xiaomi_4s"]) {
+  width: 112px;
+  border-radius: 30px 30px 28px 28px / 26px 26px 31px 31px;
+  background: radial-gradient(ellipse at 17% 3%, #777b82 0, transparent 51%),
+    repeating-radial-gradient(circle at 68% 42%, #ffffff08 0 1px, transparent 1px 3px),
+    linear-gradient(165deg, #565a61, #303438 77%, #22262b);
+  border-color: #666b72;
+  box-shadow: inset 1px 1px 1px #ffffff50, inset -2px -3px 6px #101317ba, 0 20px 32px -20px #080b10;
+}
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-mic-matrix {
+  top: 14px;
+  width: 17px;
+  padding: 0;
+  height: 3px;
+  background: #26292e;
+  box-shadow: inset 0 1px 2px #000b;
+}
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-mic-matrix span { display: none; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-indicator {
+  display: block;
+  position: absolute;
+  top: 23px;
+  left: calc(50% - 6px);
+  width: 12px;
+  height: 2px;
+  border-radius: 4px;
+  background: #26292e;
+}
+.remote-shell.is-charging .rc-indicator { background: #93e5b1; box-shadow: 0 0 7px #53b77f; }
+.remote-shell.is-recording .rc-indicator { background: #ffa471; box-shadow: 0 0 9px var(--signal); }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-top-row { justify-content: space-between; top: 33px; inset-inline: 18px; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-voice { width: 26px; height: 26px; border-radius: 50%; border-style: solid; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-voice span { display: none; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-dpad { top: 71px; background: radial-gradient(ellipse at 46% 16%, #45484e, #202226); }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-nav-row { top: 169px; left: 19px; transform: none; flex-direction: column; gap: 9px; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-vol-pill { top: 169px; right: 18px; left: auto; width: 28px; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-vol-btn { height: 29px; }
+.remote-shell .rc-tv { position: absolute; top: 239px; right: 19px; font-size: 9px; font-weight: 750; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-brand-mark { bottom: 18px; font-size: 11px; letter-spacing: .09em; }
+.remote-shell:not([data-layout="xiaomi_4s"]) .rc-nfc {
+  display: block;
+  position: absolute;
+  bottom: 38px;
+  text-align: center;
+  width: 100%;
+  color: #cfcdca;
+  font: 9px var(--font-mono);
+}
+.remote-shell[data-layout="xiaomi_2_pro"] {
+  background: repeating-linear-gradient(0deg, #21262d0c 0 1px, #ffffff26 1px 2px, transparent 2px 4px),
+    linear-gradient(100deg, #80858d, #d4d7dc 16%, #c4c8ce 60%, #a3aab3 87%, #797f88);
+  border-color: #69707b;
+  box-shadow: inset 1px 1px 1px #fff, inset -2px -3px 5px #424d60a0, 0 18px 30px -18px #0e141c;
+}
+.remote-shell[data-layout="xiaomi_2_pro"] .rc-dpad { background: radial-gradient(ellipse at 46% 16%, #34363a, #18191c); }
+.remote-shell[data-layout="xiaomi_2_pro"] :is(.rc-brand-mark, .rc-nfc) { color: #2c343e; }
+.remote-shell[data-layout="xiaomi_2_pro"] .rc-usbc {
+  display: block;
+  position: absolute;
+  width: 20px;
+  height: 5px;
+  bottom: 2px;
+  left: calc(50% - 10px);
+  background: #292d35;
+  border-radius: 6px;
+  box-shadow: inset 0 2px 2px #0d1016, 0 1px 0 #eef0f5a0;
+}
+.rc-tooltip {
+  position: absolute;
+  z-index: 1;
+  width: max-content;
+  max-width: calc(100% - 8px);
+  inset: auto 0 9px;
+  margin: auto;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+.remote-nameplate {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 0;
+  width: 100%;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+}
+.remote-nameplate div { padding: 6px; }
+.remote-nameplate div:nth-child(even) { border-inline-start: 1px solid var(--border); }
+.remote-nameplate div:nth-child(n+3) { border-top: 1px solid var(--border); }
+.remote-nameplate dt { color: var(--text-2); font-size: var(--fs-micro); }
+.remote-nameplate dd { margin: 1px 0 0; color: var(--text-1); font: 650 var(--fs-micro)/1.35 var(--font-mono); white-space: nowrap; }
+.remote-hint { margin: 0; color: var(--text-2); }
+.mapping-token { color: var(--text-2); font-size: var(--fs-micro); }
+.map-table tr.is-tv .key-glyph { background: var(--signal-tint); color: var(--signal-text); }
+.map-table tr.is-located { background: var(--signal-tint); outline: 1px solid var(--signal-strong); outline-offset: -1px; }
+.mapping-workbench .btn, .wizard-body .btn { white-space: nowrap; }
+.map-table tr { grid-template-columns: minmax(106px, 1fr) minmax(0, 1fr) minmax(122px, 1.35fr) auto; }
+.map-table .key-meta, .map-table .kbd-group { overflow-wrap: anywhere; }
+
+.pair-models { width: min(100%, 244px); margin-bottom: 14px; }
+.mini-shell { position: relative; display: block; width: 75px; height: 167px; padding: 0; }
+.mini-power, .mini-dpad, .mini-nav, .mini-voice, .mini-vol, .mini-led, .mini-tv { position: absolute; }
+.mini-shell .mini-power { top: 13px; left: calc(50% - 7px); }
+.mini-shell .mini-dpad { width: 43px; height: 43px; top: 33px; left: calc(50% - 21.5px); }
+.mini-dpad::after { content: ""; display: block; margin: 11px auto 0; width: 19px; height: 19px; border-radius: 50%; background: #14161a; border: 1px solid #41444a; }
+.mini-shell .mini-nav { top: 83px; left: 50%; transform: translateX(-50%); }
+.mini-shell .mini-voice { top: 110px; left: calc(50% - 19px); }
+.mini-shell .mini-vol { top: 128px; left: calc(50% - 11px); height: 26px; }
+.mini-btn-glow { color: #18120f; }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-shell { border-radius: 20px; background: linear-gradient(155deg, #666b73, #30343a); }
+.pair-layout[data-layout="xiaomi_2_pro"] .mini-shell { border-color: #757d88; background: linear-gradient(100deg, #989ea8, #e3e6ea 27%, #a6adb7); }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-led { top: 8px; left: calc(50% - 4px); width: 8px; height: 2px; border-radius: 4px; background: var(--signal); box-shadow: 0 0 7px var(--signal); }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-power { top: 15px; left: 15px; }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-voice { top: 15px; left: auto; right: 15px; width: 14px; height: 14px; }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-nav { top: 84px; left: 14px; transform: none; flex-direction: column; gap: 4px; }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-vol { top: 85px; left: auto; right: 14px; width: 18px; height: 38px; }
+.pair-layout:not([data-layout="xiaomi_4s"]) .mini-tv { top: 129px; right: 14px; width: 18px; height: 18px; border-radius: 50%; background: #32353b; }
+#pair-pro-wake { margin: 0 0 10px; }
+
+@media (max-width: 1039px) and (min-width: 780px) {
+  .app-shell { grid-template-columns: 152px minmax(0, 1fr); }
+  .hw-dock { width: 100%; align-items: stretch; padding: 9px; }
+  .dock-status-row, .dock-battery { justify-content: flex-start; }
+  .dock-model { gap: 4px; }
+  .dock-reconnect { width: 100%; }
+  .dock-reconnect-label, .status-pill #conn-text { display: inline; }
+  .bat-bars { display: inline-flex; }
+  .bat-bar { width: 5px; }
+  .dock-battery { flex-wrap: wrap; }
+  .battery-power { margin-inline-start: 0; }
+  .mapping-layout { grid-template-columns: 194px minmax(0, 1fr); gap: 14px; }
+}
+@media (max-width: 779px) {
+  .dock-model { justify-content: center; text-align: center; font-size: 10px; }
+  .dock-battery { flex-direction: column; }
+  .battery-power { flex-direction: column; margin: 0; white-space: normal; text-align: center; }
+}
+@media (max-height: 720px) {
+  .remote-stage { top: 70px; }
+  .remote-plinth { min-height: 315px; }
+  .remote-shell { margin-block: -11px; transform: scale(.93); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dock-battery.is-charging .battery-power svg { animation: led-breathe 2.2s ease-in-out infinite; }
+  .pair-layout:not([data-layout="xiaomi_4s"]) .mini-led { animation: led-pulse 1.6s ease-in-out infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-segments .seg-btn, .bat-bar, .rc-mic-matrix { transition: none; }
+}
+@media (forced-colors: active) {
+  .remote-shell, .remote-shell .rc-vol-pill, .mini-shell { border: 1px solid CanvasText; }
+  .remote-shell [data-token]:focus-visible { outline: 2px solid Highlight; }
+  .remote-shell [data-token].is-active, .mini-btn-glow { color: HighlightText; background: Highlight; forced-color-adjust: none; }
+  .model-segments .seg-btn[aria-pressed="true"], .model-auto[aria-pressed="true"] { border-color: Highlight; }
 }

@@ -116,6 +116,7 @@
     "kbd:0x80": "音量 +",
     "kbd:0x81": "音量 −",
     "kbd:0x66": "电源键",
+    "kbd:0x35": "TV / 直播键",
     "cc:0x0224": "返回（兼容键）",
     "cc:0x0223": "主页（兼容键）",
     "cc:0x00E9": "音量+（兼容键）",
@@ -136,6 +137,7 @@
     "kbd:0x80": "+",
     "kbd:0x81": "−",
     "kbd:0x66": "PWR",
+    "kbd:0x35": "TV",
     "cc:0x0224": "↩",
     "cc:0x0223": "⌂",
     "cc:0x00E9": "+",
@@ -925,8 +927,19 @@
     if (!appState || !appState.mic_modes) return;
     const grid = document.getElementById("mic-mode-grid");
     if (!grid) return;
+    const { capabilities, protocolId } = remoteContext();
+    const atvv = protocolId === "atvv";
+    const restricted = {
+      toggle: (capabilities.supports_toggle_mic ?? !atvv) === false,
+      always_on: (capabilities.supports_always_on_mic ?? !atvv) === false,
+    };
+    const configured = appState.config.mic_mode || "hold";
+    const cur = restricted[configured] ? "hold" : configured;
+    const snapshot = JSON.stringify([cur, restricted, atvv, appState.mic_modes]);
+    if (snapshot === lastMicModesSnapshot) return;
+    lastMicModesSnapshot = snapshot;
     grid.replaceChildren();
-    const cur = appState.config.mic_mode || "hold";
+    document.getElementById("mic-remote-cap-notice").hidden = !atvv;
     Object.entries(appState.mic_modes).forEach(([key, meta]) => {
       const copy = MIC_MODE_COPY[key] || { title: meta.short_label || meta.label || key, desc: meta.desc || "" };
       const btn = document.createElement("button");
@@ -948,7 +961,19 @@
       copyEl.append(title, desc);
 
       btn.append(iconBox, copyEl, makeCheckBadge());
+      if ((atvv && key === "hold") || restricted[key]) {
+        const tag = document.createElement("span");
+        tag.className = "mode-hardware-tag";
+        tag.textContent = key === "hold" ? "硬件原生" : "仅 4S 支持";
+        btn.classList.add("has-hardware-tag");
+        btn.appendChild(tag);
+        if (restricted[key]) {
+          btn.setAttribute("aria-disabled", "true");
+          if (atvv) btn.setAttribute("aria-describedby", "mic-remote-cap-notice");
+        }
+      }
       btn.addEventListener("click", async () => {
+        if (restricted[key]) return;
         try {
           await api("/api/config", { method: "POST", body: JSON.stringify({ mic_mode: key }) });
           showToast(`已切换为「${copy.title}」`);
@@ -1030,6 +1055,14 @@
       actions: { double_tap: ["focus:toggle"], triple_tap: [], quad_tap: [], blow: ["vol_mute"] },
     };
     const st = appState.acoustic_gesture_state || {};
+    const { capabilities, protocolId } = remoteContext();
+    const limited = (capabilities.supports_acoustic_gestures ?? (protocolId !== "atvv")) === false;
+    document.getElementById("ag-remote-cap-notice").hidden = !limited;
+    const line = document.getElementById("ag-telemetry-line");
+    if (line.dataset.hardwareLimited !== String(limited)) {
+      line.dataset.hardwareLimited = String(limited);
+      if (!st.local_mic_active) line.textContent = limited ? "可用电脑麦克风试感应" : "轻敲遥控器外壳 2～4 下，或对着顶部小孔吹气试试";
+    }
 
     const chkEnabled = document.getElementById("chk-ag-enabled");
     if (chkEnabled) chkEnabled.checked = Boolean(cfg.enabled);
@@ -1039,6 +1072,9 @@
       if (st.local_mic_active) {
         badge.className = "badge badge-accent";
         badge.textContent = st.local_mic_dry_run ? "电脑麦试玩中" : "电脑麦监听中";
+      } else if (limited && cfg.enabled) {
+        badge.className = "badge badge-neutral";
+        badge.textContent = "遥控器待机不可用";
       } else if (st.voice_suppressed) {
         badge.className = "badge badge-warn";
         badge.textContent = "说话中暂停";
@@ -1055,7 +1091,7 @@
     }
 
     const listenTip = document.getElementById("ag-listen-tip");
-    if (listenTip) listenTip.hidden = !Boolean(cfg.enabled);
+    if (listenTip) listenTip.hidden = limited || !cfg.enabled;
 
     const sens = Number(cfg.sensitivity ?? 1.0);
     const sensEl = document.getElementById("slider-ag-sens");
@@ -1243,6 +1279,185 @@
     document.getElementById("custom-voice-box").hidden = cur !== "custom";
   }
 
+  // ── Remote hardware: detected device, persistent preference, and local previews ──
+  const TV_TOKEN = "kbd:0x35";
+  const VOICE_TOKEN = "kbd:0x3E";
+  const AUTO_REMOTE_LABEL = "自动识别 4S / 2 / 2 Pro";
+  const MAC_BLUETOOTH_HINT = "小米遥控器 2 / 2 Pro 可用 Mac 内置蓝牙直连语音；小米电视 4S 或需要 2 / 2 Pro 全部 13 键时，请使用独立 USB 蓝牙棒。";
+  const CONNECTED_STATUSES = new Set(["connected", "recording", "always_on"]);
+  const REMOTE_DESIGN = {
+    xiaomi_4s: { short: "4S", label: "小米电视 4S", hardware_code: "2717:32B8", voice_protocol: "hid_msbc", button_count: 12, power_source: "7 号电池 × 2", pairing_hint: "同时按住横排「主页键 + 菜单键」约 2 秒进入配对。" },
+    xiaomi_2: { short: "2 代", label: "小米遥控器 2", hardware_code: "RC001", voice_protocol: "atvv", button_count: 13, power_source: "7 号电池 × 2", pairing_hint: "同时按住左列「主页键 + 菜单键」3–5 秒，直到顶部指示灯闪烁。" },
+    xiaomi_2_pro: { short: "2 Pro", label: "小米遥控器 2 Pro", hardware_code: "RC003", voice_protocol: "atvv", button_count: 13, power_source: "Type-C 充电", pairing_hint: "同时按住左列「主页键 + 菜单键」3–5 秒，直到顶部指示灯闪烁。" },
+  };
+  const REMOTE_PROTOCOL = {
+    hid_msbc: { badge: "mSBC", name: "HID-mSBC", spec: "HID · 16 kHz mSBC" },
+    atvv: { badge: "ATVV", name: "ATVV", spec: "ATVV · 16 kHz IMA-ADPCM" },
+  };
+  let previewForConnection = null;
+  let pairPreview = "";
+  let pendingPreference = null;
+  let preferenceQueue = Promise.resolve();
+  let lastMicModesSnapshot = "";
+  let lastMappingSnapshot = "";
+  let lastRemoteIdentity = "";
+  const heldRemoteKeys = new Set();
+
+  function remoteModel(id) {
+    if (!Object.prototype.hasOwnProperty.call(REMOTE_DESIGN, id)) return null;
+    const entry = appState?.remote_models?.find((model) => model.model_id === id);
+    return { ...REMOTE_DESIGN[id], ...entry, id, label: shortRemoteLabel(entry?.label || REMOTE_DESIGN[id].label) };
+  }
+
+  function shortRemoteLabel(label) {
+    return label.replace("小米蓝牙遥控器", "小米遥控器").replace("小米电视 4S 遥控器", "小米电视 4S");
+  }
+
+  function remoteContext() {
+    const ble = appState?.ble || {};
+    const connected = CONNECTED_STATUSES.has(ble.status);
+    const actual = connected ? remoteModel(ble.remote_model) : null;
+    const preference = pendingPreference ?? appState?.config?.preferred_remote_model ?? "auto";
+    const preferred = remoteModel(preference);
+    const effective = actual || preferred || remoteModel("xiaomi_4s");
+    const stage = (connected && previewForConnection?.device === ble.remote_model && remoteModel(previewForConnection.model)) || effective;
+    // A preview never changes the active capabilities of a connected device.
+    const capabilities = {
+      ...effective.capabilities,
+      ...(connected ? ble.capabilities : null),
+    };
+    const protocolId = (connected && ble.voice_protocol) || effective.voice_protocol;
+    const protocol = REMOTE_PROTOCOL[protocolId];
+    return { ble, connected, actual, preferred, preference, effective, stage, capabilities, protocolId, protocol };
+  }
+
+  function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  function setModelButtons(group, modelId) {
+    group.querySelectorAll("[data-model]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.model === modelId));
+    });
+  }
+
+  function renderRemoteViews() {
+    const { ble, connected, actual, preferred, preference, effective, stage, protocol } = remoteContext();
+    const identity = connected ? (ble.remote_model || "connected") : "";
+    if (identity !== lastRemoteIdentity) {
+      heldRemoteKeys.clear();
+      if (previewForConnection?.device !== identity) previewForConnection = null;
+      pairPreview = "";
+      lastRemoteIdentity = identity;
+    }
+    const stageIsLive = connected && (!actual || stage.id === actual.id);
+    const actualLabel = connected && (ble.remote_model_label ? shortRemoteLabel(ble.remote_model_label) : actual?.label || ble.device_name);
+    const displayLabel = actualLabel || preferred?.label || AUTO_REMOTE_LABEL;
+    setText("dock-model-name", displayLabel);
+    document.getElementById("dock-model-name").title = displayLabel;
+    setText("dock-model-protocol", protocol?.badge || "");
+    document.getElementById("dock-model-protocol").hidden = !(connected || preferred) || !protocol;
+    setText("stat-link-spec", protocol?.spec || "");
+    document.getElementById("stat-link-spec").hidden = !(connected || preferred) || !protocol;
+    setText("chain-remote-label", actualLabel || preferred?.label ? `${displayLabel}${protocol ? ` · ${protocol.badge}` : ""}` : "小米遥控器 4S / 2 / 2 Pro");
+
+    const shell = document.getElementById("remote-shell");
+    const layout = stage.layout_id || stage.id;
+    if (shell.dataset.layout !== layout) {
+      document.getElementById("rc-tooltip").hidden = true;
+      // Keep keyboard focus order aligned with the physical layout.
+      const voice = shell.querySelector(".rc-voice");
+      if (layout === "xiaomi_4s") shell.querySelector(".rc-nav-row").after(voice);
+      else shell.querySelector(".rc-top-row").append(voice);
+      shell.dataset.layout = layout;
+    }
+    shell.querySelector(".rc-tv").hidden = stage.id === "xiaomi_4s";
+    shell.classList.toggle("is-recording", stageIsLive && ["recording", "always_on"].includes(ble.status));
+    shell.classList.toggle("is-charging", stageIsLive && ble.power_state === "charging");
+    shell.querySelectorAll("[data-token]").forEach((button) => {
+      button.classList.toggle("is-active", stageIsLive && heldRemoteKeys.has(button.dataset.token));
+    });
+    setText("rc-brand", stage.id === "xiaomi_4s" ? "MI" : "xiaomi");
+    setText("rc-spec-code", (stageIsLive && ble.hardware_code) || stage.hardware_code);
+    setText("rc-spec-keys", `${stage.button_count} 键`);
+    setText("rc-spec-power", stage.id === "xiaomi_2_pro" ? "Type-C 充电" : stage.power_source);
+    setText("rc-spec-protocol", REMOTE_PROTOCOL[stage.voice_protocol]?.name || "—");
+    setModelButtons(document.querySelector(".stage-controls"), stage.id);
+    const auto = document.getElementById("btn-remote-auto");
+    auto.hidden = connected;
+    auto.setAttribute("aria-pressed", String(preference === "auto"));
+    const identified = document.getElementById("remote-identified");
+    identified.hidden = !actual;
+    setText("remote-identified", actual ? `已识别 · ${actual.short}` : "");
+
+    const notice = document.getElementById("mapping-transport-notice");
+    const voiceOnly = connected && ble.transport_mode === "corebluetooth_atvv" && ble.hid_keys_available === false;
+    const fullKeys = connected && stageIsLive && ble.transport_mode === "usb_hci" && ble.hid_keys_available !== false;
+    notice.hidden = !voiceOnly && stage.voice_protocol !== "atvv";
+    notice.classList.toggle("is-limited", voiceOnly);
+    setText("mapping-transport-notice", voiceOnly
+      ? "当前已通过 Mac 内置蓝牙直连 ATVV 语音；如需自定义全部 13 键，请使用独立 USB 蓝牙棒。"
+      : fullKeys
+        ? "USB 直通已启用全部 13 键，无需额外内核驱动或关闭 Secure Boot。"
+        : "使用独立 USB 蓝牙棒直通可用全部 13 键，无需额外内核驱动或关闭 Secure Boot。");
+
+    const pairing = remoteModel(pairPreview) || effective;
+    document.getElementById("pair-layout").dataset.layout = pairing.layout_id || pairing.id;
+    setModelButtons(document.querySelector(".pair-models"), pairing.id);
+    setText("pair-model-instruction", pairing.pairing_hint.replace(/[。.]?$/, "。"));
+    document.getElementById("pair-pro-wake").hidden = pairing.id !== "xiaomi_2_pro";
+  }
+
+  function selectRemoteLayout(model) {
+    if (!appState || recordingTarget) {
+      if (recordingTarget) showToast("请先完成或取消快捷键录制");
+      return;
+    }
+    const { ble, connected, preference } = remoteContext();
+    pairPreview = "";
+    if (connected) {
+      previewForConnection = { device: ble.remote_model, model };
+    } else if (model !== preference) {
+      pendingPreference = model;
+      preferenceQueue = preferenceQueue.then(async () => {
+        // Skip a queued selection already superseded by a more recent click.
+        if (pendingPreference !== model) return;
+        try {
+          await api("/api/config", { method: "POST", body: JSON.stringify({ preferred_remote_model: model }) });
+          appState.config.preferred_remote_model = model;
+        } catch (err) {
+          if (pendingPreference === model) showToast(`型号偏好保存失败：${err.message}`);
+        } finally {
+          if (pendingPreference === model) {
+            pendingPreference = null;
+            renderRemoteSelection();
+          }
+        }
+      });
+    }
+    renderRemoteSelection();
+  }
+
+  function renderRemoteSelection() {
+    renderRemoteViews();
+    renderMicModes();
+    renderAcousticGestures();
+    if (!recordingTarget) renderMappings();
+    renderSetup();
+  }
+
+  document.querySelectorAll(".stage-controls [data-model]").forEach((btn) => {
+    btn.addEventListener("click", () => selectRemoteLayout(btn.dataset.model));
+  });
+  document.getElementById("btn-remote-auto").addEventListener("click", () => selectRemoteLayout("auto"));
+  document.querySelectorAll(".pair-models [data-model]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pairPreview = btn.dataset.model;
+      renderRemoteViews();
+    });
+  });
+
   // ── Key Mappings & Remote Model Tooltips ──
   const REPEAT_BEHAVIOR_KINDS = new Set([
     "hold_repeat",
@@ -1256,7 +1471,7 @@
     document.querySelectorAll(".remote-shell [data-token]").forEach((btn) => {
       const tok = btn.dataset.token;
       if (tok === "kbd:0x3E") {
-        btn.setAttribute("aria-label", "语音键（固定用于说话）");
+        btn.setAttribute("aria-label", "语音键（固定用于说话），前往语音控制");
         return;
       }
       const label = BUTTON_LABELS[tok] || tok;
@@ -1270,18 +1485,22 @@
     const tbody = document.getElementById("mapping-tbody");
     const table = document.getElementById("mapping-table");
     if (!tbody) return;
-    tbody.replaceChildren();
+    const { stage, actual, connected } = remoteContext();
     const map = appState.config.button_mappings || {};
     const behaviors = appState.button_hold_behaviors || {};
-    const orderedKeys = Array.from(
-      new Set([...Object.keys(BUTTON_LABELS), ...Object.keys(map)])
-    ).filter((k) => k in map || k in BUTTON_LABELS);
+    const fallbackKeys = Object.keys(BUTTON_LABELS).filter((token) => token.startsWith("kbd:") && (token !== TV_TOKEN || stage.id !== "xiaomi_4s"));
+    const primary = new Set((stage.capabilities?.primary_button_tokens || fallbackKeys).filter((token) => token !== VOICE_TOKEN));
+    const orderedKeys = new Set([...primary, ...Object.keys(map), ...Object.keys(BUTTON_LABELS).filter((token) => token.startsWith("cc:"))]);
+    const snapshot = JSON.stringify([Array.from(orderedKeys), stage.id, map, behaviors, appState.platform, recordingTarget, recordedCombo, extendedKeysOpen]);
+    if (snapshot === lastMappingSnapshot) return;
+    lastMappingSnapshot = snapshot;
+    tbody.replaceChildren();
 
     let extendedCount = 0;
     orderedKeys.forEach((token) => {
       const keys = map[token] || [];
       const beh = behaviors[token];
-      const isExtended = token.startsWith("cc:");
+      const isExtended = !primary.has(token) && (token.startsWith("cc:") || token === TV_TOKEN);
       if (isExtended) extendedCount += 1;
       const isRec = recordingTarget && recordingTarget.type === "mapping" && recordingTarget.token === token;
 
@@ -1289,6 +1508,8 @@
       tr.dataset.token = token;
       if (isExtended) tr.classList.add("is-extended");
       if (isRec) tr.classList.add("is-recording");
+      if (token === TV_TOKEN && !isExtended) tr.classList.add("is-tv");
+      if (connected && (!actual || actual.id === stage.id) && heldRemoteKeys.has(token)) tr.classList.add("is-active", "is-highlighted");
 
       const tdName = document.createElement("td");
       const wrap = document.createElement("div");
@@ -1303,6 +1524,12 @@
       const strong = document.createElement("strong");
       strong.textContent = BUTTON_LABELS[token] || "其他按键";
       meta.appendChild(strong);
+      if (token === TV_TOKEN && !isExtended) {
+        const code = document.createElement("span");
+        code.className = "mapping-token mono";
+        code.textContent = TV_TOKEN;
+        meta.appendChild(code);
+      }
       if (beh && beh.kind && beh.kind !== "none" && beh.badge) {
         const badge = document.createElement("span");
         const isRepeat = REPEAT_BEHAVIOR_KINDS.has(beh.kind);
@@ -1390,32 +1617,35 @@
   // Remote hover tooltip
   const rcTooltip = document.getElementById("rc-tooltip");
   document.querySelectorAll(".remote-shell [data-token]").forEach((btn) => {
-    btn.addEventListener("pointerenter", () => {
+    const showKeyTooltip = () => {
       if (!rcTooltip || !appState) return;
       const tok = btn.dataset.token;
-      const label = BUTTON_LABELS[tok] || (tok === "kbd:0x3E" ? "语音键" : tok);
-      if (tok === "kbd:0x3E") {
-        rcTooltip.textContent = "语音键 · 固定用于说话输入";
-      } else {
-        const sc = formatKeysPlain((appState.config.button_mappings || {})[tok] || []);
-        rcTooltip.textContent = `${label} → ${sc}`;
-      }
+      const shortcut = formatKeysPlain(appState.config.button_mappings?.[tok] || []);
+      rcTooltip.textContent = tok === VOICE_TOKEN ? "语音键 · 固定用于说话输入" : `${BUTTON_LABELS[tok] || tok} → ${shortcut}`;
       rcTooltip.hidden = false;
-    });
-    btn.addEventListener("pointerleave", () => {
-      if (rcTooltip) rcTooltip.hidden = true;
-    });
+    };
+    const hideKeyTooltip = () => { if (rcTooltip) rcTooltip.hidden = true; };
+    btn.addEventListener("pointerenter", showKeyTooltip);
+    btn.addEventListener("pointerleave", hideKeyTooltip);
+    btn.addEventListener("focus", showKeyTooltip);
+    btn.addEventListener("blur", hideKeyTooltip);
     btn.addEventListener("click", () => {
       const tok = btn.dataset.token;
+      if (tok === VOICE_TOKEN) {
+        document.getElementById("tab-voice").click();
+        document.getElementById("tab-voice").focus();
+        return;
+      }
       if (tok && tok.startsWith("cc:") && !extendedKeysOpen) {
         extendedKeysOpen = true;
         renderMappings();
       }
       const row = document.querySelector(`#mapping-tbody tr[data-token="${esc(tok)}"]`);
       if (row) {
-        row.scrollIntoView({ behavior: "smooth", block: "center" });
-        row.classList.add("is-highlighted");
-        setTimeout(() => row.classList.remove("is-highlighted"), 1200);
+        row.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "nearest" });
+        row.querySelector("select")?.focus({ preventScroll: true });
+        row.classList.add("is-located");
+        setTimeout(() => row.classList.remove("is-located"), 1200);
       }
     });
   });
@@ -1458,7 +1688,7 @@
       if (impBtn) impBtn.textContent = "导入本地 PKG / ZIP";
       if (impInput) impInput.accept = ".pkg,.zip";
       if (s2Title) s2Title.textContent = "选择蓝牙适配器";
-      if (s2Sub) s2Sub.textContent = "插上独立 USB 蓝牙棒即可直连，不影响 Mac 原有蓝牙键鼠和网络";
+      if (s2Sub) s2Sub.textContent = "2 / 2 Pro 可用内置蓝牙收音；4S 或完整 13 键映射需独立 USB 蓝牙棒";
       if (restoreBtn) restoreBtn.textContent = "取消选择适配器";
       if (pluginsDesc) {
         pluginsDesc.textContent = "如果换了其他型号的蓝牙适配器或遥控器，可复制脱敏诊断信息，或将适配文件放进 ~/Library/Application Support/Misay/plugins/ 后重启生效。";
@@ -1531,7 +1761,7 @@
         sub: step3Done
           ? "已连接"
           : (bleStatus === "error"
-            ? (isMacPlatform() ? "需插外置蓝牙棒" : "连接受阻")
+            ? "连接受阻"
             : (appState?.bond_exists ? "按任意键唤醒" : (bleStatus === "scanning" ? "扫描中…" : "待配对"))),
       },
     ];
@@ -1580,8 +1810,8 @@
     const bleActive = ["scanning", "connecting", "connected", "recording", "always_on"].includes(ble.status);
     const hasWinusb = dongles.some((d) => d.is_winusb && (d.open_rw_ok || bleActive));
     const step1Done = Boolean(vb.installed);
-    const step2Done = Boolean(hasWinusb);
-    const step3Done = Boolean(ble.status === "connected" || ble.status === "recording" || ble.status === "always_on");
+    const step3Done = CONNECTED_STATUSES.has(ble.status);
+    const step2Done = hasWinusb || (step3Done && ble.transport_mode === "corebluetooth_atvv");
     const needsSetup = !(step1Done && step2Done && (step3Done || Boolean(appState?.bond_exists)));
     return { bleActive, hasWinusb, step1Done, step2Done, step3Done, needsSetup };
   }
@@ -1599,6 +1829,8 @@
     applyPlatformCopy();
 
     const isMac = isMacPlatform();
+    const { effective, preference, actual } = remoteContext();
+    const canUseAtvv = effective.voice_protocol === "atvv" || (!actual && preference === "auto");
     const vbBadge = document.getElementById("wiz-vb-badge");
     vbBadge.className = step1Done ? "badge badge-ok" : "badge badge-pending";
     vbBadge.textContent = step1Done ? "已就绪" : "待安装";
@@ -1638,18 +1870,18 @@
       const hasRecommendedUsb = dongles.some((d) => d.support_tier === "recommended" && !d.is_builtin_likely);
       const onlyBuiltin = dongles.length > 0 && dongles.every((d) => d.is_builtin_likely);
       const pairedCnt = Number(env.paired_bt_devices_count || 0);
-      if (hasRecommendedUsb) {
+      if (isMac) {
         btBanner.hidden = false;
         btBanner.className = "callout callout-info";
-        btBanner.textContent = isMac
-          ? "已发现推荐的独立 USB 蓝牙棒，插上即用，不影响 Mac 原有蓝牙和网络。"
-          : "已发现推荐的独立 USB 蓝牙棒，启用后不会影响 Wi-Fi 或有线网络。";
+        btBanner.textContent = MAC_BLUETOOTH_HINT;
+      } else if (hasRecommendedUsb) {
+        btBanner.hidden = false;
+        btBanner.className = "callout callout-info";
+        btBanner.textContent = "已发现推荐的独立 USB 蓝牙棒，启用后不会影响 Wi-Fi 或有线网络。";
       } else if (onlyBuiltin && !step2Done) {
         btBanner.hidden = false;
         btBanner.className = "callout callout-warn";
-        btBanner.textContent = isMac
-          ? "暂未检测到外置 USB 蓝牙棒。由于 macOS 系统内置蓝牙不支持小米遥控器的语音功能，请插一个独立 USB 蓝牙棒（纯 Type-C 接口可用转接头或扩展坞），不影响原有蓝牙键鼠和耳机。"
-          : `目前只检测到电脑内置蓝牙${pairedCnt > 0 ? `，且有 ${pairedCnt} 个已配对设备` : ""}。启用后电脑自带蓝牙会暂停（Wi-Fi 不受影响）；平时若要用蓝牙耳机或键鼠，建议另插一个独立 USB 蓝牙棒。`;
+        btBanner.textContent = `目前只检测到电脑内置蓝牙${pairedCnt > 0 ? `，且有 ${pairedCnt} 个已配对设备` : ""}。启用后电脑自带蓝牙会暂停（Wi-Fi 不受影响）；平时若要用蓝牙耳机或键鼠，建议另插一个独立 USB 蓝牙棒。`;
       } else if (!dongles.length) {
         btBanner.hidden = false;
         btBanner.className = "callout callout-warn";
@@ -1662,7 +1894,7 @@
     const nonUsbBox = document.getElementById("non-usb-bt-box");
     const nonUsbList = env.non_usb_bluetooth || [];
     if (nonUsbBox) {
-      if (nonUsbList.length) {
+      if (nonUsbList.length && !isMac) {
         nonUsbBox.hidden = false;
         nonUsbBox.textContent = `另外检测到 ${nonUsbList.length} 个不支持的内置蓝牙（${nonUsbList.map((x) => x.name).join("、")}），请使用外置 USB 蓝牙棒。`;
       } else {
@@ -1679,6 +1911,7 @@
       dList.appendChild(empty);
     } else {
       dongles.forEach((d) => {
+        const isCoreBluetooth = d.moniker === "corebluetooth:builtin";
         const isConfiguredTarget = Boolean(appState.config.dongle_instance_id) && d.instance_id.toUpperCase() === appState.config.dongle_instance_id.toUpperCase();
         const isInUseOk = Boolean(appState.config.usb_moniker) && d.is_winusb && (
           isMac
@@ -1696,11 +1929,14 @@
         const nameRow = document.createElement("div");
         nameRow.className = "dongle-name-row";
         const strong = document.createElement("strong");
-        strong.textContent = d.name;
+        strong.textContent = isCoreBluetooth ? "Mac 内置蓝牙 · ATVV 语音" : d.name;
         nameRow.appendChild(strong);
 
         const tierBadge = document.createElement("span");
-        if (d.support_tier === "recommended") {
+        if (isCoreBluetooth) {
+          tierBadge.className = canUseAtvv ? "badge badge-neutral" : "badge badge-pending";
+          tierBadge.textContent = canUseAtvv ? "2 / 2 Pro" : "4S 需外接";
+        } else if (d.support_tier === "recommended") {
           tierBadge.className = "badge badge-accent";
           tierBadge.textContent = "推荐";
         } else if (d.support_tier === "caution") {
@@ -1766,7 +2002,7 @@
         if (d.caution_reason && !isInUseOk) {
           const cBox = document.createElement("div");
           cBox.className = "dongle-caution";
-          cBox.textContent = d.caution_reason;
+          cBox.textContent = isCoreBluetooth ? "2 / 2 Pro 可使用内置蓝牙收音。4S 或完整 13 键映射需独立 USB 蓝牙棒。" : d.caution_reason;
           mainGroup.appendChild(cBox);
         }
 
@@ -2024,26 +2260,27 @@
     const connText = document.getElementById("conn-text");
     if (connText) connText.textContent = STATUS_TEXT[status] || status;
 
+    renderRemoteViews();
     const batWrap = document.getElementById("battery-pill");
-    const batText = document.getElementById("battery-text");
-    if (batWrap) {
-      if (ble.battery_pct !== null && ble.battery_pct !== undefined) {
-        const pct = Math.max(0, Math.min(100, Number(ble.battery_pct)));
-        batWrap.hidden = false;
-        batWrap.classList.toggle("is-low", pct <= 20 && pct > 10);
-        batWrap.classList.toggle("is-critical", pct <= 10);
-        if (batText) batText.textContent = `${pct}%`;
-        const filled = Math.max(1, Math.ceil(pct / 20));
-        batWrap.querySelectorAll(".bat-bar").forEach((bar, i) => {
-          bar.classList.toggle("is-filled", i < filled);
-        });
-      } else {
-        batWrap.hidden = true;
-      }
-    }
-
-    const micMatrix = document.getElementById("rc-mic-matrix");
-    if (micMatrix) micMatrix.classList.toggle("is-live", status === "recording" || status === "always_on");
+    const power = document.getElementById("battery-power");
+    const connected = CONNECTED_STATUSES.has(status);
+    const knownBattery = connected && Number.isFinite(ble.battery_pct);
+    const pct = knownBattery ? Math.max(0, Math.min(100, ble.battery_pct)) : null;
+    const charging = connected && ble.power_state === "charging";
+    const external = connected && ble.power_state === "external_power";
+    const powerText = charging ? "充电中" : external ? "外接供电" : "";
+    batWrap.hidden = pct === null && !powerText;
+    batWrap.classList.toggle("is-charging", charging);
+    batWrap.classList.toggle("is-low", !powerText && pct !== null && pct <= 20 && pct > 10);
+    batWrap.classList.toggle("is-critical", !powerText && pct !== null && pct <= 10);
+    batWrap.querySelector(".bat-bars").hidden = pct === null;
+    document.getElementById("battery-text").hidden = pct === null;
+    setText("battery-text", pct === null ? "" : `${pct}%`);
+    power.hidden = !powerText;
+    setText("battery-power-text", powerText);
+    batWrap.querySelectorAll(".bat-bar").forEach((bar, i) => {
+      bar.classList.toggle("is-filled", pct !== null && i < Math.ceil(pct / 20));
+    });
 
     const liveTag = document.getElementById("live-micro-tag");
     if (liveTag) liveTag.hidden = !(status === "recording" || status === "always_on");
@@ -2781,12 +3018,15 @@
     });
     es.addEventListener("raw_key", (e) => {
       const { token, pressed } = JSON.parse(e.data);
-      const escaped = esc(token);
-      document.querySelectorAll(`[data-token="${escaped}"]`).forEach((el) => {
-        el.classList.toggle("is-active", Boolean(pressed));
-      });
-      const row = document.querySelector(`tr[data-token="${escaped}"]`);
-      if (row) row.classList.toggle("is-highlighted", Boolean(pressed));
+      if (pressed) heldRemoteKeys.add(token);
+      else heldRemoteKeys.delete(token);
+      const { actual, connected, stage } = remoteContext();
+      if (connected && (!actual || stage.id === actual.id)) {
+        document.querySelectorAll(`[data-token="${esc(token)}"]`).forEach((el) => {
+          el.classList.toggle("is-active", Boolean(pressed));
+          if (el.tagName === "TR") el.classList.toggle("is-highlighted", Boolean(pressed));
+        });
+      }
       if (pressed && token !== "kbd:0x3E") {
         lastRawToken = token;
         const known = token in (appState?.config?.button_mappings || {}) || token in BUTTON_LABELS;

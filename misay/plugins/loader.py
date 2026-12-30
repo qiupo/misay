@@ -15,6 +15,8 @@ from misay.plugins.firmware.intel_bumble import IntelBumbleProvider
 from misay.plugins.firmware.realtek_bumble import RealtekBumbleProvider
 from misay.plugins.firmware.realtek_v2 import RealtekV28851BProvider
 from misay.plugins.remotes.base import RemoteProfile
+from misay.plugins.remotes.xiaomi_2_atvv import Xiaomi2AtvvProfile
+from misay.plugins.remotes.xiaomi_2_pro_atvv import Xiaomi2ProAtvvProfile
 from misay.plugins.remotes.xiaomi_4s_hid_msbc import Xiaomi4SHidMsbcProfile
 
 logger = logging.getLogger("misay.plugins")
@@ -114,7 +116,11 @@ def _load_firmware_with_errors(
 def _load_remotes_with_errors(
     user_dir: Optional[Path] = None,
 ) -> Tuple[List[RemoteProfile], List[Dict[str, str]]]:
-    profiles: List[RemoteProfile] = [Xiaomi4SHidMsbcProfile()]
+    profiles: List[RemoteProfile] = [
+        Xiaomi4SHidMsbcProfile(),
+        Xiaomi2ProAtvvProfile(),
+        Xiaomi2AtvvProfile(),
+    ]
     for p in profiles:
         p.source = "builtin"
         p.path = "builtin"
@@ -136,6 +142,57 @@ def load_remote_profiles(user_dir: Optional[Path] = None) -> List[RemoteProfile]
     """Return all built-in + user RemoteProfile plugins ordered by priority."""
     profiles, _ = _load_remotes_with_errors(user_dir=user_dir)
     return profiles
+
+
+def select_best_remote_profile(
+    profiles: List[RemoteProfile],
+    service_uuids: set,
+    dis_model: str = "",
+    device_name: str = "",
+    fallback: Optional[RemoteProfile] = None,
+) -> RemoteProfile:
+    """Pick the highest-scoring RemoteProfile for the connected GATT services & DIS model.
+
+    Scores by `match_gatt()` descending, breaking ties by `(priority, name)` ascending.
+    """
+    if not profiles:
+        if fallback is not None:
+            return fallback
+        raise ValueError("profiles must not be empty")
+
+    best_profile: Optional[RemoteProfile] = None
+    best_key: Optional[Tuple[int, int, str]] = None
+    for p in profiles:
+        try:
+            score = int(p.match_gatt(service_uuids, dis_model=dis_model, device_name=device_name))
+        except TypeError:
+            score = int(p.match_gatt(service_uuids, dis_model, device_name))
+        except Exception as exc:
+            logger.warning("Remote profile '%s' match_gatt failed: %r", p.name, exc)
+            score = 0
+        if score <= 0:
+            continue
+        # Higher score first; on tie, lower priority number and lexicographic name win.
+        cand_key = (score, -int(p.priority), p.name)
+        if best_key is None or cand_key[0] > best_key[0] or (
+            cand_key[0] == best_key[0]
+            and (int(p.priority) < -best_key[1] or (int(p.priority) == -best_key[1] and p.name < best_key[2]))
+        ):
+            best_profile = p
+            best_key = cand_key
+
+    if best_profile is not None:
+        return best_profile
+    return fallback if fallback is not None else profiles[0]
+
+
+def list_builtin_remote_catalog() -> List[Dict]:
+    """Return ordered metadata catalog for the three built-in Xiaomi remotes."""
+    return [
+        Xiaomi4SHidMsbcProfile().describe_catalog_entry(),
+        Xiaomi2AtvvProfile().describe_catalog_entry(),
+        Xiaomi2ProAtvvProfile().describe_catalog_entry(),
+    ]
 
 
 def describe_plugins(user_dir: Optional[Path] = None) -> Dict:
@@ -162,6 +219,10 @@ def describe_plugins(user_dir: Optional[Path] = None) -> Dict:
                 "priority": p.priority,
                 "source": p.source,
                 "path": p.path,
+                "model_id": getattr(p, "model_id", "") or p.name,
+                "model_label": getattr(p, "model_label", "") or p.description,
+                "hardware_code": getattr(p, "hardware_code", ""),
+                "voice_protocol": getattr(p, "voice_protocol", "hid_msbc"),
             }
             for p in rm_list
         ],

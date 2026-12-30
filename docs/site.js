@@ -2,15 +2,15 @@
   const MIC_MODE_COPY = {
     hold: {
       title: "长按说话（默认）",
-      desc: "按住语音键开麦收音，松手后保留一段尾音缓冲再停止传流，耗电最低。",
+      desc: "三款都支持。按住语音键收音，松手时 Misay 可为输入法保留尾音缓冲。",
     },
     toggle: {
-      title: "点按开关（免长按）",
-      desc: "点一下语音键持续收音，再点一下停止。内置 ToggleKeyMachine 状态机，处理小米 4S 固件在持续收音时只发送 rid=5:00 的行为。",
+      title: "点按开关 · 仅 4S",
+      desc: "在 4S 上点一下语音键开始收音，再点一下停止。2 / 2 Pro 受限于 ATVV 按住说话固件（松手即停麦），非软件遗漏；但 Misay 仍可联动点按型语音输入法。",
     },
     always_on: {
-      title: "常开麦克风",
-      desc: "连接遥控器后保持向 CABLE Input 持续输入音频，不按键也可以直接说话，耗电相对更高。",
+      title: "常开麦克风 · 仅 4S",
+      desc: "4S 连接后可持续收音，不用按键，但耗电较快。2 / 2 Pro 受限于 ATVV 按住说话固件（松手即停麦，无 Report 4），暂不支持常开。",
     },
   };
 
@@ -21,7 +21,7 @@
     remote: `我本地只安装了 Windows 版 Misay 安装包，没有克隆源码仓库。请先联网读取远端 GitHub 仓库 https://github.com/qiupo/misay 中的 AGENTS.md 与 docs/AI_ADAPTATION_GUIDE.md（若无法访问 GitHub，请直接参照诊断报告末尾第 7 节「离线兜底：插件接口速查」），我想接入另一款蓝牙语音遥控器。请告诉我如何先抓取它的 GATT/Report 描述，再帮我生成一个放到 %LOCALAPPDATA%\\Misay\\plugins\\remotes\\ 的单文件 RemoteProfile 插件（含按键映射与语音开关逻辑）。
 
 （在这里粘贴从 Misay 控制面板复制的硬件诊断报告）`,
-    port: `请先读取远端 GitHub 仓库 https://github.com/qiupo/misay 中的 AGENTS.md 和 docs/AI_ADAPTATION_GUIDE.md（特别是第 3 节跨平台替换表），帮我在 macOS（BlackHole）或 Linux（PipeWire）上复用 Misay 的核心 mSBC 解码与 ToggleKeyMachine 状态机，给出最小可运行方案。`,
+    port: `请先读取远端 GitHub 仓库 https://github.com/qiupo/misay 中的 AGENTS.md 和 docs/AI_ADAPTATION_GUIDE.md（特别是第 3 节跨平台替换表），帮我在 macOS（BlackHole）或 Linux（PipeWire）上复用 Misay 的核心 mSBC / ATVV IMA-ADPCM 解码与语音状态机，给出最小可运行方案。`,
   };
 
   // 2-state Theme Toggle (system default vs. opposite literal override)

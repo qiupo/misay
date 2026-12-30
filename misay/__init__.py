@@ -1,11 +1,11 @@
-"""misay — Xiaomi TV 4S Bluetooth remote wireless microphone & shortcut bridge for Windows and macOS."""
+"""misay — Xiaomi Bluetooth remote (4S / 2 / 2 Pro) wireless microphone & shortcut bridge for Windows and macOS."""
 
 from __future__ import annotations
 
 import os
 import sys
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 REPO_OWNER = "qiupo"
 REPO_NAME = "misay"

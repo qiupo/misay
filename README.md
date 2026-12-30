@@ -6,11 +6,11 @@
 
 # Misay
 
-将闲置的小米电视 4S 蓝牙语音遥控器（`2717:32B8`）接入 Windows，作为无线语音输入麦克风与 12 键自定义快捷键控制器使用。
+把小米电视 4S、小米蓝牙遥控器 2（`RC001`）或 2 Pro（`RC003`）接入 Windows / macOS，用作无线麦克风和快捷键控制器。
 
 <p>
   <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-FF6A13?style=flat-square" alt="项目首页"></a>
-  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.0.0-1e293b?style=flat-square" alt="版本 v1.0.0"></a>
+  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-1e293b?style=flat-square" alt="版本 v1.1.0"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.13+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" alt="MIT License"></a>
@@ -30,11 +30,19 @@
 
 ---
 
-## 背景说明
+## 支持型号
 
-小米电视 4S 蓝牙语音遥控器（`2717:32B8`，Realtek Bee）使用私有 HID-mSBC 协议（`0x1812` Report 4 开关麦 + Report 6/7/8 60B mSBC 音频帧），不支持 Google ATVV；同时 Windows 原生蓝牙内核驱动（`BthLEEnum`）限制了对 `0x1812` 语音特征值的访问，系统直接配对无法读取麦克风音频。
+| 遥控器 | 状态 | 语音协议与能力 | 按键 | 供电 |
+| --- | --- | --- | --- | --- |
+| 小米电视 4S（`2717:32B8`） | **实机验证** | HID-mSBC（`0x1812`）；按住、点按、常开、待机手势 | 12 键，11 个可映射 | 7 号电池 × 2 |
+| 小米蓝牙遥控器 2（`RC001`） | **协议预适配（待真机验证）** | ATVV · 16 kHz IMA-ADPCM；按住说话 | 13 键，12 个可映射 | 7 号电池 × 2 |
+| 小米蓝牙遥控器 2 Pro（`RC003` / `ARN9`） | **协议预适配（待真机验证）** | ATVV · 16 kHz IMA-ADPCM；兼容 `ARN9` 的低半字节优先编码；按住说话 | 13 键，12 个可映射 | Type-C 充电，`0x2BED` 提供充电 / 外接供电状态 |
 
-Misay 通过 WinUSB 独占接管一个蓝牙 USB 接口，使用 [Google Bumble](https://github.com/google/bumble) 直接接收 16 kHz mSBC 音频流，经 `PyAV` 解码并重采样为 48 kHz 后送入 `VB-CABLE` 虚拟麦克风，同时提供其余 11 颗按键的自定义快捷键映射。
+- **为什么 2 / 2 Pro 仅开放「按住说话」**：这不是 Misay 缩水或适配缺失，而是遥控器固件协议本身的差异。小米 4S 的私有协议提供了可由电脑主动控制的 `Report 4` 麦克风总开关，松手后仍可保持收音；而 2 / 2 Pro 采用 Google **ATVV（`0x03` Hold-to-Talk）** 协议，没有 `Report 4`，固件在松开实体语音键时会立即发送 `AUDIO_STOP` 停麦断流（Misay 同时每 ~2.5 秒发送 `MIC_EXTEND` 保活，避免固件约 5.7 秒自动截断）。后续若真机实测确认某些固件版本允许主机在未按键时通过 `MIC_OPEN` 持续开麦，再考虑放开。
+- **2 / 2 Pro 的优势与完整体验**：相比 4S 多出 1 枚可映射实体键（`TV / 直播键 kbd:0x35`，默认静音）；Windows 下通过系统 WinUSB 即可直通收音并读取全部 13 键，**无需额外内核驱动或关闭 Secure Boot**；macOS 下甚至可**免蓝牙棒**用内置蓝牙（CoreBluetooth）直连 ATVV 语音；2 Pro 额外支持通过 `0x2BED` 显示 Type-C 充电 / 外接供电状态；即使遥控器需按住说话，Misay 仍可为**点按型语音输入法预设**桥接按键行为。
+- **Windows**：推荐独立 USB 蓝牙棒，通过系统 WinUSB 直通收音并读取全部实体按键；虚拟麦克风使用 VB-CABLE。
+- **macOS**：2 / 2 Pro 可用内置蓝牙（CoreBluetooth）直连 ATVV 语音。如果需要完整 13 键映射，或使用 4S，选独立 USB 蓝牙棒（libusb 直通）。虚拟麦克风使用 BlackHole 2ch。
+- 语音键固定用于说话。控制面板配对后自动识别型号；也可以在连接前选择布局和配置按键。由于 2 / 2 Pro 目前基于社区公开 ATVV 协议预适配、尚待实物回归，欢迎实机用户通过 [GitHub Issues](https://github.com/qiupo/misay/issues) 反馈结果或粘贴一键诊断报告。
 
 ---
 
@@ -42,7 +50,7 @@ Misay 通过 WinUSB 独占接管一个蓝牙 USB 接口，使用 [Google Bumble]
 
 ### 1. 无线语音麦克风与收音模式
 
-通过向 `Report 4` 写入开关指令，遥控器可在不按住物理语音键的情况下持续传流（实测 `143 ms` 起流、`133.34 fps`、`0` 丢帧）。支持以下 3 种收音模式，随时切换无需重连：
+4S 通过向 `Report 4` 写入开关指令，可在不按住物理语音键的情况下持续传流（实测 `143 ms` 起流、`133.34 fps`、`0` 丢帧）。支持以下 3 种收音模式，随时切换无需重连。2 / 2 Pro 仅支持按住说话，Misay 可为点按型语音输入法预设桥接按键行为：
 
 | 模式 | 行为 | 说明 |
 | --- | --- | --- |
@@ -58,7 +66,7 @@ Misay 通过 WinUSB 独占接管一个蓝牙 USB 接口，使用 [Google Bumble]
 - 支持自定义录制语音快捷键（按住触发或点按切换可选）。
 - `SendInput` 同时填充 `wVk` 与 `wScan`（不启用 `KEYEVENTF_SCANCODE`），保留左右修饰键身份以兼容输入法 `WH_KEYBOARD_LL` 全局钩子。
 
-### 3. 12 键可视化映射与多窗口切换
+### 3. 可视化按键映射与多窗口切换
 
 - 控制面板左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与实时键盘录制（录制期间自动暂停桌面按键注入）。
 - 支持一键恢复默认映射或单独禁用按键（电源键默认禁用）。
@@ -90,9 +98,11 @@ Misay 通过 WinUSB 独占接管一个蓝牙 USB 接口，使用 [Google Bumble]
 
 ```mermaid
 flowchart LR
-    R["小米 4S 遥控器<br/>2717:32B8 · HID 0x1812"] -->|"Report 6/7/8<br/>60B mSBC + 按键"| D["独立 USB 蓝牙棒<br/>WinUSB 直通"]
-    D -->|"USB-HCI<br/>Google Bumble"| M["Misay 核心引擎<br/>PyAV 流式解码 + 16k→48k"]
-    M -->|"音频流"| V["VB-CABLE 虚拟麦<br/>CABLE Input → Output"]
+    R["4S · HID-mSBC<br/>2 / 2 Pro · ATVV + HID"] --> D["USB 蓝牙棒<br/>WinUSB / libusb"]
+    R -->|"仅 2 / 2 Pro 语音"| C["Mac 内置蓝牙<br/>CoreBluetooth"]
+    C --> M
+    D -->|"USB-HCI<br/>Google Bumble"| M["Misay 核心引擎<br/>mSBC / ADPCM 解码 + 16k→48k"]
+    M -->|"音频流"| V["VB-CABLE / BlackHole<br/>虚拟麦克风"]
     M -->|"SendInput<br/>保留左右 VK 身份"| K["快捷键与多窗口切换<br/>智能连按 Alt+Tab"]
     V --> I["微信输入法 / 豆包 /<br/>Win+H / Typeless"]
     K --> I
@@ -107,9 +117,10 @@ flowchart LR
 | 等级 | 芯片方案 / 常见型号 | 参考价 | 说明 |
 | --- | --- | --- | --- |
 | **T1 实测** | Realtek **`RTL8851BU`**（绿联 Wi-Fi 6 + 蓝牙 5.4 二合一 `0BDA:B851`） | ¥25-49 | 实机验证 133.34 fps / 0 丢帧，接管蓝牙不影响同棒 Wi-Fi |
-| **T1 推荐** | Realtek **`RTL8761BU / BW`**（TP-Link UB500、ASUS BT500、绿联 CM390 等） | ¥15-39 | 开源生态兼容性较好，接管前自动从 DriverStore 缓存固件 |
+| **T1 推荐（迷你首选）** | Realtek **`RTL8761BU`**（**TP-Link UB500**，`2357:0604`，Nano 14.8×6.8×18.9 mm） | ¥28-45 | 体积小巧、批次最一致，Misay 内置白名单并自动拉取/缓存固件 |
+| **T1 推荐（平价备选）** | Realtek **`RTL8761B / BU`**（**绿联 CM390 蓝牙 5.0 瑞昱版**、ASUS BT500 等） | ¥19-39 | 开源生态兼容性好；下单前确认芯片为瑞昱 Realtek，避免同型号换芯批次 |
 | **T2 临时可用** | 电脑内置蓝牙（Intel AX200/210 等 USB 总线接口） | ¥0 | 会停用 Windows 系统蓝牙，原有蓝牙耳机/鼠标会断开 |
-| **不推荐** | 杂牌 CSR 4.0（`0A12:0001`）、部分 `ATS2851` / `BR8041` 免驱棒 | - | 在原始 USB-HCI 模式下易超时或配对不稳定 |
+| **不推荐** | 杂牌 CSR 4.0（`0A12:0001`）、**绿联 CM591（5.3 炬力 `ATS2851`）** / **CM748（5.4）** 及非瑞昱免驱棒 | - | 在原始 USB-HCI 模式下易超时、掉线或配对不稳定 |
 
 如果电脑平时需要用内置蓝牙连接其他外设，建议额外使用一个独立的 Realtek USB 蓝牙棒给 Misay 独占。
 
@@ -121,7 +132,7 @@ flowchart LR
 2. 在控制面板「安装向导与设备维护」中依次完成：
    - **第 1 步**：点击 **一键下载并安装 VB-CABLE**（首次自动从 VB-Audio 官方源下载并静默安装，默认外放自动受保护，`CABLE Output` 设为默认麦克风）。
    - **第 2 步**：选择独立 USB 蓝牙棒，点击 **接管此蓝牙棒**（自动从本机 DriverStore 提取或从 `linux-firmware` 在线获取固件，不影响 Wi-Fi 与有线网卡；离线环境也可点击「手动导入固件」）。
-   - **第 3 步**：同时按住遥控器 **「主页键 + 菜单键」** 进入配对，状态显示「已连接」后即可使用。
+   - **第 3 步**：4S 按住横排「主页键 + 菜单键」约 2 秒；2 / 2 Pro 按住左列这两键 3–5 秒，直到顶部指示灯闪烁。配对后自动识别型号与协议。
 3. 需要还原蓝牙棒时，在控制面板点击 **恢复原厂蓝牙驱动**。
 
 ---
@@ -169,6 +180,12 @@ flowchart LR
 ## 常见问题
 
 <details>
+<summary><b>为什么小米遥控器 2 / 2 Pro 不支持「点按开关」「常开麦克风」和「待机敲击/吹气」？</b></summary>
+
+这是两代遥控器的蓝牙语音协议与固件机制差异，不是 Misay 的 Bug 或支持不全。小米电视 4S 的私有 HID-mSBC 协议暴露了 `Report 4` 麦克风开关，电脑可以脱离实体按键主动保持开麦；而小米遥控器 2（`RC001`）/ 2 Pro（`RC003` / `ARN9`）改用 Google ATVV（`0x03` Hold-to-Talk）协议，没有 `Report 4`，固件会在松开语音键时立即发送 `AUDIO_STOP` 断流。Misay 仍会每 ~2.5 秒发送 `MIC_EXTEND` 防止长按约 5.7 秒自动截断，并支持为点按型语音输入法预设桥接按键行为。若后续真机实测确认部分固件版本允许主机未按键时用 `MIC_OPEN` 持续开麦，再评估开放相应模式。
+</details>
+
+<details>
 <summary><b>GitHub Releases 里的 Misay-Setup.exe 包含第三方闭源驱动或固件吗？</b></summary>
 
 不包含。`Misay-Setup-<版本>.exe` 由 GitHub Actions 自动构建并通过干净包校验（严禁任何 `.dat` 固件与 `VBCABLE*.zip` 进入安装包）。首次使用时，控制面板会在用户本机自动从 VB-Audio 官方源下载 `VB-CABLE`，并按「Windows DriverStore 自动提取 → `linux-firmware` 在线拉取 → 手动导入」获取 Realtek 蓝牙冷启动固件。
@@ -210,7 +227,7 @@ python -m venv .venv
 # 启动控制面板与系统托盘
 .\.venv\Scripts\python.exe -m misay --tray
 
-# 构建独立 exe 与 Misay-Setup-1.0.0.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
+# 构建独立 exe 与 Misay-Setup-1.1.0.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
 
@@ -235,8 +252,8 @@ python3.13 -m venv .venv
 - **虚拟麦克风**：使用 Apple 公证的 **BlackHole 2ch**，通过 `CoreAudio` API 自动保护原有扬声器外放（如 `Mac mini扬声器`），并将 `BlackHole 2ch` 设为默认输入设备。
 - **蓝牙连接**：
   - **推荐（T1）**：插入独立 Realtek USB 蓝牙棒（如 `RTL8851BU` / `RTL8761BU`），macOS 下直接通过 `libusb` + `Google Bumble` 免驱直通，**无需 `sudo`、不替换系统驱动，不影响 Mac 原有蓝牙键鼠/耳机**。纯 Type-C 接口的 Mac（如 Mac mini M4 / MacBook）需通过 USB-C 转 USB-A 转接头或扩展坞接入；当前尚未在无 USB-A 口的 M4 Mac mini 上完成外置蓝牙棒实机语音联调，欢迎有条件的开发者测试反馈。
-  - **免蓝牙棒模式**：支持切换到 Mac 内置蓝牙（`CoreBluetooth` / `bleak`），适用于通用 GATT/ATVV 遥控器；若小米 4S 的 `0x1812` 私有语音通道被系统 `BTLEServer` 拦截，控制面板会给出清晰提示并在插入 USB 蓝牙棒后自动切换。
-- **已验证项（Mac mini / macOS 26.2）**：BlackHole 2ch 安装与 CoreAudio 默认外放保护（`Mac mini扬声器` 未被劫持）、原生 `WKWebView` 控制面板与菜单栏常驻、辅助功能权限引导与 `CGEvent` / `AXUIElement` 按键聚焦实现、`Misay.app` PyInstaller 打包与 ad-hoc 签名、113 项离线单元测试。
+  - **免蓝牙棒模式**：支持切换到 Mac 内置蓝牙（`CoreBluetooth` / `bleak`），2 / 2 Pro 可直连 ATVV 语音；需要全部 13 键或使用 4S 时，请切到独立 USB 蓝牙棒。
+- **已验证项（Mac mini / macOS 26.2）**：BlackHole 2ch 安装与 CoreAudio 默认外放保护（`Mac mini扬声器` 未被劫持）、原生 `WKWebView` 控制面板与菜单栏常驻、辅助功能权限引导与 `CGEvent` / `AXUIElement` 按键聚焦实现、`Misay.app` PyInstaller 打包与 ad-hoc 签名、159 项离线单元测试。
 - **按键注入与输入法**：通过 `CGEventPost` 支持微信输入法（`Fn` 按住 / `Fn+Space` 点按开关）、macOS 系统听写（双击 `Fn`）、`⌘+Tab` 智能连按切换及窗口自动聚焦（需在「系统设置 → 隐私与安全性 → 辅助功能」授权）。
 - **配置与插件目录**：`~/Library/Application Support/Misay/`（开机自启写入 `~/Library/LaunchAgents/com.misay.remotebridge.plist`）。
 

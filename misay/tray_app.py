@@ -77,6 +77,8 @@ class MisayTrayApp:
         }
         self._last_status = "starting"
         self._last_battery: Optional[int] = None
+        self._last_model: str = ""
+        self._last_power_state: str = "unknown"
         self._menu_timer: Optional[threading.Timer] = None
         self._menu_lock = threading.Lock()
 
@@ -93,9 +95,22 @@ class MisayTrayApp:
     def _status_text(self, _item=None) -> str:
         st = self.ble_bridge.state
         label = _STATUS_LABELS.get(st.status, st.status)
+        model_label = getattr(st, "remote_model_label", "") or ""
+        power_state = getattr(st, "power_state", "unknown") or "unknown"
+        head = f"{label} · {model_label}" if (model_label and st.status in ("connected", "recording", "always_on")) else label
+        parts = []
         if st.battery_pct is not None and st.status in ("connected", "recording", "always_on"):
-            return f"状态：{label}（电量 {st.battery_pct}%）"
-        return f"状态：{label}"
+            bat_str = f"电量 {st.battery_pct}%"
+            if power_state == "charging":
+                bat_str += " · 充电中"
+            elif power_state == "external_power":
+                bat_str += " · 外接供电"
+            parts.append(bat_str)
+        elif power_state == "charging" and st.status in ("connected", "recording", "always_on"):
+            parts.append("充电中")
+        if parts:
+            return f"状态：{head}（{'，'.join(parts)}）"
+        return f"状态：{head}"
 
     def _schedule_menu_refresh(self, delay: float = 0.25) -> None:
         """Debounced async menu refresh strictly outside pystray click handlers."""
@@ -207,9 +222,19 @@ class MisayTrayApp:
         self.icon.stop()
 
     def _build_menu(self) -> pystray.Menu:
+        def _mode_label(key: str, meta: dict) -> str:
+            lbl = meta.get("label", key)
+            st = self.ble_bridge.state
+            caps = getattr(st, "capabilities", {}) or {}
+            if key == "toggle" and caps.get("supports_toggle_mic") is False:
+                return f"{lbl}（仅 4S 支持）"
+            if key == "always_on" and caps.get("supports_always_on_mic") is False:
+                return f"{lbl}（仅 4S 支持）"
+            return lbl
+
         mode_items = [
             pystray.MenuItem(
-                meta.get("label", key),
+                (lambda k, m: lambda _item: _mode_label(k, m))(key, meta),
                 self._select_mic_mode(key),
                 checked=(lambda k: lambda _item: self.config.mic_mode == k)(key),
                 radio=True,
@@ -249,16 +274,30 @@ class MisayTrayApp:
         )
 
     def on_state_change(self, state: RemoteState) -> None:
-        if state.status == self._last_status and state.battery_pct == self._last_battery:
+        cur_model = getattr(state, "remote_model", "") or ""
+        cur_ps = getattr(state, "power_state", "unknown") or "unknown"
+        if (
+            state.status == self._last_status
+            and state.battery_pct == self._last_battery
+            and cur_model == self._last_model
+            and cur_ps == self._last_power_state
+        ):
             return
         status_changed = state.status != self._last_status
         self._last_status = state.status
         self._last_battery = state.battery_pct
+        self._last_model = cur_model
+        self._last_power_state = cur_ps
 
         if status_changed:
             self.icon.icon = self._icons.get(state.status, self._icons["scanning"])
-        bat = f" ({state.battery_pct}%)" if state.battery_pct is not None else ""
-        self.icon.title = f"Misay — {_STATUS_LABELS.get(state.status, state.status)}{bat}"
+        model_label = getattr(state, "remote_model_label", "") or ""
+        model_part = f" · {model_label}" if (model_label and state.status in ("connected", "recording", "always_on")) else ""
+        bat = ""
+        if state.battery_pct is not None:
+            ps_tag = " ⚡" if cur_ps == "charging" else ""
+            bat = f" ({state.battery_pct}%{ps_tag})"
+        self.icon.title = f"Misay — {_STATUS_LABELS.get(state.status, state.status)}{model_part}{bat}"
         self._schedule_menu_refresh(0.3)
 
     def run(self, ble_thread: threading.Thread, on_ready: Optional[Callable[[], None]] = None) -> None:

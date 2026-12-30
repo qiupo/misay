@@ -113,7 +113,14 @@ def resample_int16(
 
     if resampler is None:
         if av is None:
-            raise RuntimeError("PyAV ('av') is required for mSBC decoding/resampling")
+            if gained.size <= 1:
+                return gained
+            ratio = float(dst_sr) / float(src_sr)
+            out_len = max(1, int(round(gained.size * ratio)))
+            x_old = np.linspace(0.0, 1.0, num=gained.size, dtype=np.float64)
+            x_new = np.linspace(0.0, 1.0, num=out_len, dtype=np.float64)
+            interp = np.interp(x_new, x_old, gained.astype(np.float64))
+            return np.clip(interp, -32768.0, 32767.0).astype(np.int16)
         resampler = av.AudioResampler(format="s16", layout="mono", rate=dst_sr)
 
     af = av.AudioFrame.from_ndarray(np.ascontiguousarray(gained.reshape(1, -1)), format="s16", layout="mono")
@@ -255,6 +262,8 @@ class VirtualMicBridge:
 
         self._decoder = MsbcDecoder()
         self._resampler: Optional[av.AudioResampler] = None
+        self._active_codec: str = "msbc"
+        self._active_src_sr: int = MSBC_SR
         self._stream = None
         self._stream_sr = 48000
         self._channels = 2
@@ -372,14 +381,42 @@ class VirtualMicBridge:
                         )
             raise RuntimeError(f"Failed to open any output matching {self.device_substring!r}: {last_err}")
 
-    def start_utterance(self) -> None:
+    def start_utterance(self, codec: str = "msbc", src_sr: int = MSBC_SR) -> None:
         with self._codec_lock:
-            self._decoder.reset()
+            self._active_codec = str(codec or "msbc").lower()
+            self._active_src_sr = max(1000, int(src_sr or MSBC_SR))
+            if self._active_codec == "msbc" and self._decoder is not None:
+                self._decoder.reset()
             self._resampler = (
                 av.AudioResampler(format="s16", layout="mono", rate=self._stream_sr)
-                if self._stream_sr != MSBC_SR
+                if (av is not None and self._active_src_sr != self._stream_sr)
                 else None
             )
+
+    def feed_pcm(self, pcm: np.ndarray, src_sr: int = MSBC_SR, output_to_mic: bool = True) -> bool:
+        if pcm is None or pcm.size == 0:
+            return False
+        samples = np.asarray(pcm, dtype=np.int16).reshape(-1)
+        eff_sr = max(1000, int(src_sr or self._active_src_sr or MSBC_SR))
+        with self._codec_lock:
+            if output_to_mic:
+                if eff_sr != self._stream_sr and av is not None and self._resampler is None:
+                    self._resampler = av.AudioResampler(format="s16", layout="mono", rate=self._stream_sr)
+                resampled = resample_int16(
+                    samples,
+                    src_sr=eff_sr,
+                    dst_sr=self._stream_sr,
+                    gain=self.gain,
+                    resampler=self._resampler if eff_sr == self._active_src_sr else None,
+                )
+                self._fifo.push(resampled)
+            cb = self._on_pcm_16k
+        if cb is not None and eff_sr == 16000:
+            try:
+                cb(samples)
+            except Exception:
+                pass
+        return True
 
     def feed_msbc_frame(self, frame_60b: bytes, output_to_mic: bool = True) -> bool:
         with self._codec_lock:
@@ -405,16 +442,17 @@ class VirtualMicBridge:
 
     def end_utterance(self) -> None:
         with self._codec_lock:
-            pcm = self._decoder.flush()
-            if pcm is not None and pcm.size > 0:
-                resampled = resample_int16(
-                    pcm,
-                    src_sr=MSBC_SR,
-                    dst_sr=self._stream_sr,
-                    gain=self.gain,
-                    resampler=self._resampler,
-                )
-                self._fifo.push(resampled)
+            if self._active_codec == "msbc" and self._decoder is not None:
+                pcm = self._decoder.flush()
+                if pcm is not None and pcm.size > 0:
+                    resampled = resample_int16(
+                        pcm,
+                        src_sr=MSBC_SR,
+                        dst_sr=self._stream_sr,
+                        gain=self.gain,
+                        resampler=self._resampler,
+                    )
+                    self._fifo.push(resampled)
             if self._resampler is not None:
                 tail_frames = self._resampler.resample(None)
                 if tail_frames:

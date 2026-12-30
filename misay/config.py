@@ -163,6 +163,7 @@ DEFAULT_BUTTON_MAPPINGS: Dict[str, List[str]] = {
     "kbd:0x65": ["apps"],        # 菜单 (右键菜单)
     "kbd:0x80": ["vol_up"],      # 音量+
     "kbd:0x81": ["vol_down"],    # 音量-
+    "kbd:0x35": ["vol_mute"],    # TV / 直播 (Xiaomi 2 / 2 Pro RC001/RC003)
     "kbd:0x66": [],              # 电源 (默认禁用防误触)
     # Consumer Control Usage Page 0x0C (Report ID 241 / 0xF1)
     "cc:0x0224": ["esc"],        # AC Back
@@ -220,11 +221,15 @@ def sanitize_acoustic_gestures(raw: Any) -> Dict[str, Any]:
     return out
 
 
+VALID_PREFERRED_REMOTE_MODELS = ("auto", "xiaomi_4s", "xiaomi_2", "xiaomi_2_pro")
+
+
 @dataclass
 class MisayConfig:
     target_address: str = TARGET_ADDR_DEFAULT
     usb_moniker: str = USB_MONIKER_DEFAULT
     dongle_instance_id: str = DONGLE_INSTANCE_ID_DEFAULT
+    preferred_remote_model: str = "auto"  # auto | xiaomi_4s | xiaomi_2 | xiaomi_2_pro
     audio_device_substring: str = "CABLE Input"
     audio_gain: float = 1.2
     voice_preset: str = "win_h"
@@ -391,6 +396,9 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
     if "mic_mode" in raw:
         mm = raw["mic_mode"]
         cfg.mic_mode = mm if isinstance(mm, str) and mm in MIC_MODES else "hold"
+    if "preferred_remote_model" in raw:
+        prm = str(raw["preferred_remote_model"] or "").strip().lower()
+        cfg.preferred_remote_model = prm if prm in VALID_PREFERRED_REMOTE_MODELS else "auto"
 
     for bool_field in ("enable_key_mapping", "auto_focus_after_switch", "log_raw_keys", "setup_completed"):
         if bool_field in raw:

@@ -105,6 +105,7 @@ def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
             "usb_moniker": config.usb_moniker,
             "dongle_instance_id": config.dongle_instance_id,
             "target_address_set": bool(config.target_address),
+            "preferred_remote_model": getattr(config, "preferred_remote_model", "auto"),
             "mic_mode": config.mic_mode,
             "voice_preset": config.voice_preset,
             "enable_key_mapping": config.enable_key_mapping,
@@ -113,6 +114,15 @@ def collect_diagnostics(config, ble_state=None) -> Dict[str, Any]:
         "ble_state": {
             "status": getattr(ble_state, "status", "unknown") if ble_state else "unknown",
             "battery_pct": getattr(ble_state, "battery_pct", None) if ble_state else None,
+            "power_state": getattr(ble_state, "power_state", "unknown") if ble_state else "unknown",
+            "remote_model": getattr(ble_state, "remote_model", "") if ble_state else "",
+            "remote_model_label": getattr(ble_state, "remote_model_label", "") if ble_state else "",
+            "hardware_code": getattr(ble_state, "hardware_code", "") if ble_state else "",
+            "dis_model_number": getattr(ble_state, "dis_model_number", "") if ble_state else "",
+            "dis_firmware_rev": getattr(ble_state, "dis_firmware_rev", "") if ble_state else "",
+            "voice_protocol": getattr(ble_state, "voice_protocol", "") if ble_state else "",
+            "transport_mode": getattr(ble_state, "transport_mode", "") if ble_state else "",
+            "hid_keys_available": bool(getattr(ble_state, "hid_keys_available", True)) if ble_state else True,
             "last_error": redact_text(getattr(ble_state, "last_error", "") if ble_state else ""),
             "frames_total": getattr(ble_state, "frames_total", 0) if ble_state else 0,
             "drops_total": getattr(ble_state, "drops_total", 0) if ble_state else 0,
@@ -229,7 +239,11 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
             "## 5. 已加载插件",
             f"- 用户插件目录: `{diag['plugins']['user_plugins_dir'] or plugin_dir_hint}`",
             "- 固件插件: " + ", ".join(f"`{p['name']}`({p['source']}, p={p['priority']})" for p in diag["plugins"]["firmware"]),
-            "- 遥控器插件: " + ", ".join(f"`{p['name']}`({p['source']}, p={p['priority']})" for p in diag["plugins"]["remotes"]),
+            "- 遥控器插件: "
+            + ", ".join(
+                f"`{p['name']}`({p['source']}, p={p['priority']}, proto={p.get('voice_protocol', 'hid_msbc')})"
+                for p in diag["plugins"]["remotes"]
+            ),
         ]
     )
     if diag["plugins"]["errors"]:
@@ -240,6 +254,16 @@ def format_ai_diagnostic_markdown(diag: Dict[str, Any]) -> str:
     lines.extend(
         [
             "```",
+            "",
+            "## 6.1 当前遥控器识别与能力",
+            f"- 型号: `{(diag.get('ble_state') or {}).get('remote_model_label') or (diag.get('ble_state') or {}).get('remote_model') or '未连接'}` | "
+            f"硬件码: `{(diag.get('ble_state') or {}).get('hardware_code') or '-'}` | "
+            f"DIS Model: `{(diag.get('ble_state') or {}).get('dis_model_number') or '-'}` | "
+            f"DIS FW: `{(diag.get('ble_state') or {}).get('dis_firmware_rev') or '-'}`",
+            f"- 语音协议: `{(diag.get('ble_state') or {}).get('voice_protocol') or '-'}` | "
+            f"传输模式: `{(diag.get('ble_state') or {}).get('transport_mode') or '-'}` | "
+            f"电源状态: `{(diag.get('ble_state') or {}).get('power_state') or 'unknown'}` | "
+            f"HID 按键可用: `{(diag.get('ble_state') or {}).get('hid_keys_available', True)}`",
             "",
             "## 7. 离线兜底：插件接口速查（无法访问 GitHub 时直接按此规范编写）",
             "",

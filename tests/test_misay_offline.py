@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from misay import __version__
 from misay.audio_bridge import H2_SEQ, MSBC_SR, MSBC_SYNCWORD, MsbcDecoder, resample_int16
 from misay.config import DEFAULT_BUTTON_MAPPINGS, MIC_MODES, VOICE_PRESETS, MisayConfig, load_config, save_config
 from misay.input_injector import InputInjector, decode_consumer_report, parse_sticky_action
@@ -474,7 +475,7 @@ class TestWebServerAPI(unittest.TestCase):
                 self.assertEqual(applied["count"], 2)
 
                 state_res = call("/api/state")
-                self.assertEqual(state_res["version"], "1.0.0")
+                self.assertEqual(state_res["version"], __version__)
                 self.assertEqual(state_res["repo_url"], "https://github.com/qiupo/misay")
                 self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x51"]["kind"], "hold_repeat")
                 self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x80"]["kind"], "tap_repeat")

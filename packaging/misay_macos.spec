@@ -51,6 +51,8 @@ hiddenimports = [
     "misay.ui_window",
     "misay.window_focus",
     "misay.acoustic_gestures",
+    "misay.atvv_protocol",
+    "misay.hid_report_map",
     "misay.power_monitor",
     "misay.icon_assets",
     "misay.winusb_manager",
@@ -124,7 +126,7 @@ app = BUNDLE(
         "CFBundleShortVersionString": __version__,
         "LSUIElement": True,
         "NSHighResolutionCapable": True,
-        "NSBluetoothAlwaysUsageDescription": "Misay 需要使用蓝牙来扫描并连接小米电视 4S 语音遥控器。",
+        "NSBluetoothAlwaysUsageDescription": "Misay 需要使用蓝牙来扫描并连接小米蓝牙语音遥控器（4S / 2 / 2 Pro）。",
         "NSAppleEventsUsageDescription": "Misay 仅在安装 BlackHole 2ch 虚拟麦克风驱动时需要调用管理员授权。",
     },
 )

@@ -43,6 +43,7 @@ class TestLongPressClassification(unittest.TestCase):
             "kbd:0x65": "hold_once",
             "kbd:0x80": "tap_repeat",
             "kbd:0x81": "tap_repeat",
+            "kbd:0x35": "hold_once",
             "kbd:0x66": "none",
             "cc:0x0224": "hold_once",
             "cc:0x0223": "hold_once",

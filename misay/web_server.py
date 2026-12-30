@@ -28,6 +28,7 @@ from misay.acoustic_gestures import (
 from misay.config import (
     DEFAULT_BUTTON_MAPPINGS,
     MIC_MODES,
+    VALID_PREFERRED_REMOTE_MODELS,
     VOICE_PRESETS,
     MisayConfig,
     get_platform_voice_presets,
@@ -47,7 +48,7 @@ from misay.paths import (
     read_log_tail,
     resource_path,
 )
-from misay.plugins.loader import describe_plugins
+from misay.plugins.loader import describe_plugins, list_builtin_remote_catalog
 from misay.rtk_v2_firmware import (
     MAX_FIRMWARE_BYTES,
     ensure_rtk_firmware_files,
@@ -301,6 +302,16 @@ class ControlPanelServer:
                 "frames_total": st.frames_total if st else 0,
                 "drops_total": st.drops_total if st else 0,
                 "device_name": st.device_name if st else "",
+                "remote_model": getattr(st, "remote_model", "") if st else "",
+                "remote_model_label": getattr(st, "remote_model_label", "") if st else "",
+                "hardware_code": getattr(st, "hardware_code", "") if st else "",
+                "dis_model_number": getattr(st, "dis_model_number", "") if st else "",
+                "dis_firmware_rev": getattr(st, "dis_firmware_rev", "") if st else "",
+                "voice_protocol": getattr(st, "voice_protocol", "") if st else "",
+                "power_state": getattr(st, "power_state", "unknown") if st else "unknown",
+                "transport_mode": getattr(st, "transport_mode", "") if st else "",
+                "hid_keys_available": bool(getattr(st, "hid_keys_available", True)) if st else True,
+                "capabilities": dict(getattr(st, "capabilities", {}) or {}) if st else {},
             },
             "bond_exists": bond_exists,
             "audio_ready": bool(self.audio_bridge is not None and self.audio_bridge.is_open),
@@ -311,6 +322,7 @@ class ControlPanelServer:
                 "target_address": self.config.target_address,
                 "usb_moniker": self.config.usb_moniker,
                 "dongle_instance_id": self.config.dongle_instance_id,
+                "preferred_remote_model": getattr(self.config, "preferred_remote_model", "auto"),
                 "audio_gain": self.config.audio_gain,
                 "voice_preset": self.config.voice_preset,
                 "voice_tail_ms": self.config.voice_tail_ms,
@@ -383,6 +395,7 @@ class ControlPanelServer:
         data["mic_modes"] = MIC_MODES
         data["acoustic_gesture_meta"] = ACOUSTIC_GESTURE_META
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
+        data["remote_models"] = list_builtin_remote_catalog()
         data["plugins"] = describe_plugins()
         data["vbcable"] = self._cached_vbcable
         data["dongles"] = self._cached_dongles
@@ -669,6 +682,12 @@ class ControlPanelServer:
                         if srv.config.mic_mode != mode:
                             srv.config.mic_mode = mode
                             mic_mode_changed = True
+                    if "preferred_remote_model" in body:
+                        prm = str(body["preferred_remote_model"] or "").strip().lower()
+                        if prm not in VALID_PREFERRED_REMOTE_MODELS:
+                            self._send_json(400, {"error": "unknown_remote_model"})
+                            return
+                        srv.config.preferred_remote_model = prm
                     if "toggle_max_seconds" in body:
                         srv.config.toggle_max_seconds = float(max(30, min(3600, float(body["toggle_max_seconds"]))))
                     if "audio_gain" in body:

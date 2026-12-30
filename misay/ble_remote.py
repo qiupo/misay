@@ -10,9 +10,9 @@ import logging
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 _BUMBLE_IMPORT_ERROR: Optional[ImportError] = None
 try:
@@ -40,10 +40,22 @@ except ImportError as _exc:
     open_transport = None  # type: ignore[assignment]
     TransportLostError = None  # type: ignore[assignment]
 
+from misay.atvv_protocol import (
+    ATVV_AUDIO_UUID,
+    ATVV_CONTROL_UUID,
+    ATVV_SERVICE_UUID,
+    ATVV_TX_UUID,
+    BATTERY_LEVEL_STATUS_UUID,
+    DIS_FIRMWARE_REV_UUID,
+    DIS_MODEL_NUMBER_UUID,
+    DIS_SERVICE_UUID,
+    AtvvSessionController,
+    parse_battery_level_status,
+)
 from misay.audio_bridge import H2_SEQ, VirtualMicBridge
 from misay.config import MisayConfig, save_config
 from misay.input_injector import InputInjector
-from misay.plugins.loader import load_remote_profiles
+from misay.plugins.loader import load_remote_profiles, select_best_remote_profile
 from misay.proc_utils import run_hidden
 from misay.rtk_v2_firmware import ensure_controller_firmware
 from misay import winusb_manager
@@ -90,6 +102,49 @@ class RemoteState:
     drops_total: int = 0
     last_key_event: str = ""
     device_name: str = ""
+    remote_model: str = ""
+    remote_model_label: str = ""
+    hardware_code: str = ""
+    dis_model_number: str = ""
+    dis_firmware_rev: str = ""
+    voice_protocol: str = ""
+    power_state: str = "unknown"  # unknown | on_battery | charging | external_power
+    transport_mode: str = ""  # usb_hci | corebluetooth_atvv | corebluetooth_hid
+    hid_keys_available: bool = True
+    capabilities: Dict[str, Any] = field(default_factory=dict)
+
+
+def _uuid_norm(u) -> str:
+    """Normalize Bumble UUID / int / string into lowercase 16-bit hex or 128-bit UUID string."""
+    if isinstance(u, int):
+        return f"0000{u:04x}-0000-1000-8000-00805f9b34fb"
+    s = str(u).strip().lower()
+    if s.startswith("0x"):
+        try:
+            val = int(s, 16)
+            return f"0000{val:04x}-0000-1000-8000-00805f9b34fb"
+        except ValueError:
+            pass
+    if len(s) == 4:
+        try:
+            int(s, 16)
+            return f"0000{s}-0000-1000-8000-00805f9b34fb"
+        except ValueError:
+            pass
+    if s.startswith("uuid-16:"):
+        tail = s.split(":", 1)[1].strip()
+        if len(tail) == 4:
+            return f"0000{tail}-0000-1000-8000-00805f9b34fb"
+    # Handle Bumble UUID string formats like "UUID-16:1812 (Human Interface Device)"
+    if "uuid-16:" in s:
+        import re
+
+        m = re.search(r"uuid-16:([0-9a-f]{4})", s)
+        if m:
+            return f"0000{m.group(1)}-0000-1000-8000-00805f9b34fb"
+    if "(" in s:
+        s = s.split("(", 1)[0].strip()
+    return s
 
 
 class ToggleKeyMachine:
@@ -227,7 +282,20 @@ class BleRemoteBridge:
                 changed = True
         # Only notify UI/tray when meaningful lifecycle fields change (never spam on key presses).
         if changed and self.on_state_change is not None:
-            if any(k in kwargs for k in ("status", "battery_pct", "last_error", "device_name")):
+            if any(
+                k in kwargs
+                for k in (
+                    "status",
+                    "battery_pct",
+                    "last_error",
+                    "device_name",
+                    "remote_model",
+                    "power_state",
+                    "voice_protocol",
+                    "transport_mode",
+                    "hid_keys_available",
+                )
+            ):
                 try:
                     self.on_state_change(self.state)
                 except Exception:
@@ -882,8 +950,14 @@ class BleRemoteBridge:
 
         profile = found.get("profile") or self.active_profile
         self.active_profile = profile
-        hid_svc_uuid = UUID.from_16_bits(profile.hid_service_uuid)
-        self._set_state(status="connecting", device_name=found.get("name", ""))
+        self._set_state(
+            status="connecting",
+            device_name=found.get("name", ""),
+            power_state="unknown",
+            dis_model_number="",
+            dis_firmware_rev="",
+            hid_keys_available=True,
+        )
         connection = await device.connect(
             found["addr"],
             connection_parameters_preferences={
@@ -911,6 +985,7 @@ class BleRemoteBridge:
         bg_tasks: Set[asyncio.Task] = set()
         key_dispatch_task: Optional[asyncio.Task] = None
         voice_state = None
+        atvv_ctrl: Optional[AtvvSessionController] = None
         _cancel_task = None
 
         try:
@@ -951,15 +1026,23 @@ class BleRemoteBridge:
                 self.logger.warning("update_parameters warning: %r", exc)
 
             services = await peer.discover_services()
+            service_uuids = {_uuid_norm(s.uuid) for s in services}
 
-            # Read Battery level if available
+            # Read Battery level & optional Battery Level Status (0x2BED charging state on 2 Pro)
             battery_pct: Optional[int] = None
             battery_char = None
+            battery_status_char = None
+            power_state = "unknown"
+            dis_model_number = ""
+            dis_firmware_rev = ""
+
             for svc in services:
-                if svc.uuid == BATTERY_SERVICE_UUID:
+                s_uuid = _uuid_norm(svc.uuid)
+                if s_uuid == _uuid_norm(BATTERY_SERVICE_UUID or 0x180F):
                     chars = await peer.discover_characteristics(service=svc)
                     for ch in chars:
-                        if ch.uuid == BATTERY_LEVEL_UUID:
+                        c_uuid = _uuid_norm(ch.uuid)
+                        if c_uuid == _uuid_norm(BATTERY_LEVEL_UUID or 0x2A19):
                             battery_char = ch
                             try:
                                 val = await peer.read_value(ch)
@@ -968,37 +1051,115 @@ class BleRemoteBridge:
                                     self.logger.info("Remote battery: %d%%", battery_pct)
                             except Exception as exc:
                                 self.logger.warning("Battery read err: %r", exc)
+                        elif c_uuid == _uuid_norm(BATTERY_LEVEL_STATUS_UUID):
+                            battery_status_char = ch
+                            try:
+                                val = await peer.read_value(ch)
+                                parsed_ps = parse_battery_level_status(bytes(val)) if val else None
+                                if parsed_ps:
+                                    power_state = parsed_ps
+                                    self.logger.info("Remote power state: %s", power_state)
+                            except Exception as exc:
+                                self.logger.debug("Battery status read skipped: %r", exc)
+                elif s_uuid == _uuid_norm(DIS_SERVICE_UUID):
+                    try:
+                        chars = await peer.discover_characteristics(service=svc)
+                        for ch in chars:
+                            c_uuid = _uuid_norm(ch.uuid)
+                            if c_uuid == _uuid_norm(DIS_MODEL_NUMBER_UUID):
+                                val = await peer.read_value(ch)
+                                dis_model_number = bytes(val).rstrip(b"\x00").decode("utf-8", errors="replace").strip()
+                                self.logger.info("Remote DIS model_number=%r", dis_model_number)
+                            elif c_uuid == _uuid_norm(DIS_FIRMWARE_REV_UUID):
+                                val = await peer.read_value(ch)
+                                dis_firmware_rev = bytes(val).rstrip(b"\x00").decode("utf-8", errors="replace").strip()
+                                self.logger.info("Remote DIS firmware_rev=%r", dis_firmware_rev)
+                    except Exception as exc:
+                        self.logger.debug("DIS read skipped: %r", exc)
 
-            hid_svcs = [s for s in services if s.uuid == hid_svc_uuid]
-            if not hid_svcs:
-                raise RuntimeError(f"0x{profile.hid_service_uuid:04X} HID service not found on remote")
+            # Re-select the exact RemoteProfile using GATT services + DIS model number
+            profile = select_best_remote_profile(
+                self.remote_profiles,
+                service_uuids=service_uuids,
+                dis_model=dis_model_number,
+                device_name=found.get("name", ""),
+                fallback=profile,
+            )
+            self.active_profile = profile
+            is_atvv = profile.voice_protocol == "atvv" and ATVV_SERVICE_UUID in service_uuids
+            self.logger.info(
+                "Selected remote profile='%s' model=%s hw=%s protocol=%s dis=%r",
+                profile.name,
+                profile.model_id or profile.name,
+                profile.hardware_code,
+                "atvv" if is_atvv else profile.voice_protocol,
+                dis_model_number,
+            )
 
-            hid_chars = await peer.discover_characteristics(service=hid_svcs[0])
+            hid_uuid_norm = _uuid_norm(profile.hid_service_uuid)
+            hid_svcs = [s for s in services if _uuid_norm(s.uuid) == hid_uuid_norm]
+            atvv_svcs = [s for s in services if _uuid_norm(s.uuid) == ATVV_SERVICE_UUID]
+            if not hid_svcs and not atvv_svcs:
+                raise RuntimeError(
+                    f"0x{profile.hid_service_uuid:04X} HID and ATVV voice services not found on remote"
+                )
+
             report_chars = []
             report4_char = None
-
-            for ch in hid_chars:
-                if ch.uuid != REPORT_UUID:
-                    continue
-                descs = await peer.discover_descriptors(ch)
-                rid = None
-                rtype = None
-                for d in descs:
-                    if d.type == REPORT_REF_UUID:
+            if hid_svcs:
+                hid_chars = await peer.discover_characteristics(service=hid_svcs[0])
+                # Feed raw 0x2A4B Report Map to profile before subscribing reports
+                for ch in hid_chars:
+                    if _uuid_norm(ch.uuid) == _uuid_norm(REPORT_MAP_UUID or 0x2A4B):
                         try:
-                            ref = await peer.read_value(d)
-                            if len(ref) >= 2:
-                                rid, rtype = ref[0], ref[1]
-                        except Exception:
-                            pass
-                has_cccd = any(d.type == UUID.from_16_bits(0x2902) for d in descs)
-                if rid == profile.mic_enable_report_id and (
-                    ch.properties & Characteristic.Properties.WRITE
-                    or ch.properties & Characteristic.Properties.WRITE_WITHOUT_RESPONSE
-                ):
-                    report4_char = ch
-                if has_cccd or (ch.properties & Characteristic.Properties.NOTIFY):
-                    report_chars.append((ch, rid, rtype))
+                            rm_raw = await peer.read_value(ch)
+                            if rm_raw:
+                                profile.configure_hid_report_map(bytes(rm_raw))
+                        except Exception as exc:
+                            self.logger.debug("Report map read skipped: %r", exc)
+                        break
+
+                for ch in hid_chars:
+                    if _uuid_norm(ch.uuid) != _uuid_norm(REPORT_UUID or 0x2A4D):
+                        continue
+                    descs = await peer.discover_descriptors(ch)
+                    rid = None
+                    rtype = None
+                    for d in descs:
+                        if _uuid_norm(d.type) == _uuid_norm(REPORT_REF_UUID or 0x2908):
+                            try:
+                                ref = await peer.read_value(d)
+                                if len(ref) >= 2:
+                                    rid, rtype = ref[0], ref[1]
+                            except Exception:
+                                pass
+                    has_cccd = any(_uuid_norm(d.type) == _uuid_norm(0x2902) for d in descs)
+                    if (
+                        not is_atvv
+                        and profile.mic_enable_report_id >= 0
+                        and rid == profile.mic_enable_report_id
+                        and (
+                            ch.properties & Characteristic.Properties.WRITE
+                            or ch.properties & Characteristic.Properties.WRITE_WITHOUT_RESPONSE
+                        )
+                    ):
+                        report4_char = ch
+                    if has_cccd or (ch.properties & Characteristic.Properties.NOTIFY):
+                        report_chars.append((ch, rid, rtype))
+
+            atvv_tx_char = None
+            atvv_audio_char = None
+            atvv_ctrl_char = None
+            if is_atvv and atvv_svcs:
+                atvv_chars = await peer.discover_characteristics(service=atvv_svcs[0])
+                for ch in atvv_chars:
+                    c_uuid = _uuid_norm(ch.uuid)
+                    if c_uuid == ATVV_TX_UUID:
+                        atvv_tx_char = ch
+                    elif c_uuid == ATVV_AUDIO_UUID:
+                        atvv_audio_char = ch
+                    elif c_uuid == ATVV_CONTROL_UUID:
+                        atvv_ctrl_char = ch
 
             # Session voice & key state
             voice_lock = asyncio.Lock()
@@ -1204,6 +1365,18 @@ class BleRemoteBridge:
                         self._set_state(status="always_on", last_key_event=f"always_on:hotkey_off({reason})")
 
             async def sync_mic_mode() -> None:
+                if is_atvv or not profile.supports_always_on_mic:
+                    # ATVV remotes (RC001/RC003) only stream while holding the physical voice key;
+                    # never write HID Report 4 or enable silent background gesture listening.
+                    async with voice_lock:
+                        if self.acoustic_engine is not None:
+                            self.acoustic_engine.set_remote_listening(False)
+                            self.acoustic_engine.set_voice_active(bool(voice_state["active"]))
+                        self._set_state(
+                            status="recording" if voice_state["active"] else "connected",
+                            last_key_event=f"mic_mode:hold_only({profile.voice_protocol})",
+                        )
+                    return
                 mode = self.config.mic_mode
                 want_gesture = bool(
                     self.acoustic_engine is not None
@@ -1434,17 +1607,28 @@ class BleRemoteBridge:
                     if parsed is not None:
                         group_key, cur_tokens, voice_down = parsed
                         if group_key == "kbd":
-                            if voice_down:
-                                if self.acoustic_engine is not None:
-                                    self.acoustic_engine.notify_button_activity()
-                                on_voice_event("down", "kbd_voice", from_report5=False)
-                            elif not cur_tokens and (
-                                voice_state["physical_down"]
-                                or (self.config.mic_mode == "toggle" and toggle_machine.phase == "starting_hold")
-                            ):
-                                if self.acoustic_engine is not None:
-                                    self.acoustic_engine.notify_button_activity()
-                                on_voice_event("up", "kbd_release", from_report5=False)
+                            if is_atvv:
+                                # ATVV remotes also report keyboard F5 (0x3E) when pressing Voice.
+                                # Swallow it completely; only use release as a fallback if AUDIO_STOP
+                                # (0x00) was dropped over the air and audio has gone silent.
+                                if voice_down:
+                                    voice_state["physical_down"] = True
+                                elif not cur_tokens and voice_state["physical_down"]:
+                                    voice_state["physical_down"] = False
+                                    if voice_state["active"]:
+                                        _spawn_task(_atvv_fallback_stop_if_silent())
+                            else:
+                                if voice_down:
+                                    if self.acoustic_engine is not None:
+                                        self.acoustic_engine.notify_button_activity()
+                                    on_voice_event("down", "kbd_voice", from_report5=False)
+                                elif not cur_tokens and (
+                                    voice_state["physical_down"]
+                                    or (self.config.mic_mode == "toggle" and toggle_machine.phase == "starting_hold")
+                                ):
+                                    if self.acoustic_engine is not None:
+                                        self.acoustic_engine.notify_button_activity()
+                                    on_voice_event("up", "kbd_release", from_report5=False)
 
                         prev_tokens = prev_tokens_by_group.setdefault(group_key, set())
                         pressed = cur_tokens - prev_tokens
@@ -1484,11 +1668,117 @@ class BleRemoteBridge:
 
                 return cb
 
+            async def _atvv_write_tx(payload: bytes) -> None:
+                if atvv_tx_char is None or _is_transport_dead() or disconnected_event.is_set():
+                    return
+                with_resp = not bool(atvv_tx_char.properties & Characteristic.Properties.WRITE_WITHOUT_RESPONSE)
+                try:
+                    await asyncio.wait_for(
+                        peer.write_value(atvv_tx_char, payload, with_response=with_resp),
+                        timeout=3.0,
+                    )
+                except Exception as exc:
+                    if _is_transport_dead() or disconnected_event.is_set():
+                        return
+                    self.logger.warning("ATVV TX write failed (%r); retrying alternate mode", exc)
+                    await asyncio.wait_for(
+                        peer.write_value(atvv_tx_char, payload, with_response=not with_resp),
+                        timeout=3.0,
+                    )
+
+            async def _atvv_stream_start(session_id: int, sample_rate: int) -> None:
+                async with voice_lock:
+                    _cancel_task("stop_task")
+                    voice_state["gen"] += 1
+                    voice_state["active"] = True
+                    voice_state["started_wall"] = time.monotonic()
+                    voice_state["last_audio_wall"] = 0.0
+                    preset = self.config.get_active_voice_preset()
+                    voice_state["preset"] = preset
+                    self._set_state(status="recording", last_key_event=f"atvv:start(s={session_id})")
+                    self._emit_raw_key("kbd:0x3E", True, f"atvv_s{session_id}")
+                    if self.audio_bridge is not None:
+                        try:
+                            self.audio_bridge.start_utterance(codec="adpcm", src_sr=sample_rate)
+                        except TypeError:
+                            self.audio_bridge.start_utterance()
+                    if not self.inspect_keys:
+                        await asyncio.to_thread(self.input_injector.on_voice_start, preset)
+
+            def _atvv_on_pcm(pcm, sample_rate: int, frames: int) -> None:
+                voice_state["last_audio_wall"] = time.monotonic()
+                self.state.frames_total += max(1, int(frames))
+                if self.audio_bridge is not None and hasattr(self.audio_bridge, "feed_pcm"):
+                    self.audio_bridge.feed_pcm(pcm, src_sr=sample_rate, output_to_mic=True)
+
+            async def _atvv_finish_stop(gen: int, delay_ms: int, reason: str) -> None:
+                if delay_ms > 0:
+                    await asyncio.sleep(delay_ms / 1000.0)
+                async with voice_lock:
+                    if gen != voice_state["gen"] or not voice_state["active"]:
+                        return
+                    preset = voice_state["preset"] or self.config.get_active_voice_preset()
+                    voice_state["active"] = False
+                    voice_state["stop_task"] = None
+                    if self.audio_bridge is not None:
+                        self.audio_bridge.end_utterance()
+                    if not self.inspect_keys:
+                        await asyncio.to_thread(self.input_injector.on_voice_stop, preset)
+                    self._emit_raw_key("kbd:0x3E", False, reason)
+                    self._set_state(status="connected", last_key_event=f"atvv:stop({reason})")
+
+            async def _atvv_stream_stop(reason: str) -> None:
+                if not voice_state["active"]:
+                    return
+                _cancel_task("stop_task")
+                gen = voice_state["gen"]
+                preset = voice_state["preset"] or self.config.get_active_voice_preset()
+                delay = 0 if reason.startswith("watchdog_") or reason == "close" else int(preset.get("tail_ms", 250))
+                voice_state["stop_task"] = _spawn_task(_atvv_finish_stop(gen, delay, reason))
+
+            async def _atvv_fallback_stop_if_silent() -> None:
+                await asyncio.sleep(1.0)
+                if atvv_ctrl is None or not voice_state["active"] or voice_state["physical_down"]:
+                    return
+                last_aud = voice_state["last_audio_wall"]
+                ref = last_aud if last_aud > 0 else voice_state["started_wall"]
+                if (time.monotonic() - ref) >= 0.35:
+                    self.logger.warning("ATVV AUDIO_STOP missing after key release; forcing close")
+                    await atvv_ctrl.force_stop("hid_release_timeout")
+
             for ch, rid, rtype in report_chars:
                 try:
                     await peer.subscribe(ch, make_cb(rid, rtype))
                 except Exception as exc:
                     self.logger.warning("Subscribe failed h=0x%04X rid=%s: %r", ch.handle, rid, exc)
+
+            if is_atvv and atvv_tx_char is not None and atvv_audio_char is not None and atvv_ctrl_char is not None:
+                low_first = profile.uses_low_nibble_first_adpcm(
+                    dis_model=dis_model_number,
+                    device_name=found.get("name", ""),
+                )
+                atvv_ctrl = AtvvSessionController(
+                    write_tx=_atvv_write_tx,
+                    on_stream_start=_atvv_stream_start,
+                    on_pcm=_atvv_on_pcm,
+                    on_stream_stop=_atvv_stream_stop,
+                    logger=self.logger,
+                    low_nibble_first=low_first,
+                )
+                if low_first:
+                    self.logger.info("ATVV enabled low-nibble-first ADPCM for %r", dis_model_number or found.get("name", ""))
+                try:
+                    await peer.subscribe(atvv_audio_char, lambda v: atvv_ctrl.on_audio_notify(bytes(v)))
+                    await peer.subscribe(
+                        atvv_ctrl_char,
+                        lambda v: _spawn_task(atvv_ctrl.on_control_notify(bytes(v))),
+                    )
+                    await atvv_ctrl.start()
+                except Exception as exc:
+                    self.logger.warning("ATVV subscribe/handshake failed: %r", exc)
+                    raise
+            elif is_atvv:
+                raise RuntimeError("ATVV service discovered on remote but missing TX/Audio/Control characteristics")
 
             if battery_char is not None and (battery_char.properties & Characteristic.Properties.NOTIFY):
                 try:
@@ -1499,12 +1789,41 @@ class BleRemoteBridge:
                 except Exception:
                     pass
 
-            self._set_state(status="connected", battery_pct=battery_pct, last_error="")
+            if battery_status_char is not None and (battery_status_char.properties & Characteristic.Properties.NOTIFY):
+                try:
+                    def _on_batt_status(v: bytes) -> None:
+                        ps = parse_battery_level_status(bytes(v))
+                        if ps:
+                            self._set_state(power_state=ps)
+
+                    await peer.subscribe(battery_status_char, _on_batt_status)
+                except Exception:
+                    pass
+
+            self._set_state(
+                status="connected",
+                battery_pct=battery_pct,
+                last_error="",
+                remote_model=profile.model_id or profile.name,
+                remote_model_label=profile.model_label or profile.description or profile.name,
+                hardware_code=profile.hardware_code,
+                dis_model_number=dis_model_number,
+                dis_firmware_rev=dis_firmware_rev,
+                voice_protocol="atvv" if is_atvv else profile.voice_protocol,
+                power_state=power_state,
+                transport_mode="usb_hci",
+                hid_keys_available=bool(report_chars),
+                capabilities=profile.describe_capabilities(),
+            )
             self.logger.info(
-                "Remote READY: subscribed=%d report4=%s battery=%s%% mic_mode=%s",
+                "Remote READY: model=%s protocol=%s subscribed=%d report4=%s atvv=%s battery=%s%% power=%s mic_mode=%s",
+                profile.model_id or profile.name,
+                "atvv" if is_atvv else profile.voice_protocol,
                 len(report_chars),
                 report4_char is not None,
+                atvv_ctrl is not None,
                 battery_pct,
+                power_state,
                 self.config.mic_mode,
             )
             await sync_mic_mode()
@@ -1563,7 +1882,14 @@ class BleRemoteBridge:
                 elif voice_state["active"]:
                     elapsed = now - voice_state["started_wall"]
                     last_aud = voice_state["last_audio_wall"]
-                    if self.config.mic_mode == "toggle":
+                    if is_atvv and atvv_ctrl is not None:
+                        if elapsed > float(self.config.max_voice_seconds):
+                            self.logger.warning("Watchdog: ATVV voice exceeded %.1fs; forcing stop", elapsed)
+                            await atvv_ctrl.force_stop("watchdog_max_duration")
+                        elif last_aud > 0 and (now - last_aud) > 3.0:
+                            self.logger.warning("Watchdog: ATVV no audio for 3.0s; forcing stop")
+                            await atvv_ctrl.force_stop("watchdog_audio_gap")
+                    elif self.config.mic_mode == "toggle":
                         if elapsed > float(self.config.toggle_max_seconds):
                             self.logger.warning("Watchdog: toggle voice exceeded %.1fs; forcing stop", elapsed)
                             toggle_machine.phase = "stopping"
@@ -1584,8 +1910,10 @@ class BleRemoteBridge:
             # Clean teardown of any active voice/always-on session
             _cancel_task("stop_task")
             _cancel_task("resume_task")
+            if atvv_ctrl is not None:
+                await atvv_ctrl.close(send_close=not disconnected_event.is_set() and not _is_transport_dead())
             if voice_state["active"] or voice_state["always_on"] or voice_state["gesture_listen"] or voice_state["mic_enabled"]:
-                if not disconnected_event.is_set() and not _is_transport_dead() and voice_state["mic_enabled"]:
+                if not is_atvv and not disconnected_event.is_set() and not _is_transport_dead() and voice_state["mic_enabled"]:
                     await write_report4(False, "session_teardown")
                 if self.audio_bridge is not None:
                     self.audio_bridge.end_utterance()
@@ -1597,6 +1925,11 @@ class BleRemoteBridge:
                 self.acoustic_engine.set_remote_listening(False)
                 self.acoustic_engine.set_voice_active(False)
         finally:
+            if atvv_ctrl is not None:
+                try:
+                    await atvv_ctrl.close(send_close=False)
+                except Exception:
+                    pass
             if self.acoustic_engine is not None:
                 self.acoustic_engine.set_remote_listening(False)
                 self.acoustic_engine.set_voice_active(False)

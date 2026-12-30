@@ -12,14 +12,37 @@
       }
     } catch {}
   </script>
-  <title>Misay - 小米电视 4S 蓝牙遥控器无线麦与快捷键桥（Windows）</title>
-  <meta name="description" content="将闲置的小米电视 4S 蓝牙语音遥控器（2717:32B8）接入 Windows，作为 VB-CABLE 无线语音输入麦克风与 12 键自定义快捷键控制器使用。">
-  <meta property="og:title" content="Misay - 小米电视 4S 蓝牙遥控器无线麦与快捷键桥">
-  <meta property="og:description" content="Windows 端开源工具：支持 3 种收音模式、语音输入法预设、12 键映射、多窗口智能连按 Alt+Tab、WinUSB 安全接管与热插拔插件。">
+  <title>Misay · 小米遥控器无线麦与快捷键</title>
+  <meta name="description" content="把小米电视 4S、遥控器 2（RC001）或 2 Pro（RC003）用作 Windows / macOS 的无线麦克风与快捷键控制器。">
+  <meta property="og:title" content="Misay · 小米遥控器无线麦与快捷键">
+  <meta property="og:description" content="支持小米电视 4S、遥控器 2（RC001）与 2 Pro（RC003），提供无线语音输入、可视化按键映射和连接向导。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://qiupo.github.io/misay/">
   <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="site.css">
+  <style>
+    :root {
+      --bg-light: #edebe6; --bg-dark: #141517;
+      --surface-light: #faf9f6; --surface-dark: #1d1e21;
+      --subtle-light: #e9e6df; --subtle-dark: #282a2e;
+      --text-light: #1a1916; --text-dark: #edeae4;
+      --muted-light: #55524b; --muted-dark: #bdb9af;
+      --border-light: #d4cec1; --border-dark: #383a40;
+      --accent-light: #a73b06; --accent-dark: #ff985c;
+      --accent-ink-light: #fff9f4; --accent-ink-dark: #28150b;
+      --accent-soft-light: #f9e7d8; --accent-soft-dark: #39241a;
+    }
+    .site-header { background: var(--bg); backdrop-filter: none; }
+    section[id] { scroll-margin-top: calc(var(--nav-h) + 16px); }
+    .remote-spec-frame { overflow-x: auto; border-radius: var(--radius-card); border: 1px solid var(--border); background: var(--surface); }
+    .remote-spec-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .remote-spec-table { border-collapse: collapse; width: 100%; min-width: 640px; text-align: left; font-size: .875rem; line-height: 1.5; }
+    .remote-spec-table caption { text-align: left; font-weight: 700; padding: 12px 16px; }
+    .remote-spec-table thead { background: var(--subtle); }
+    .remote-spec-table th, .remote-spec-table td { vertical-align: top; padding: 12px 16px; border-top: 1px solid var(--border); }
+    .remote-spec-table tbody th code { display: block; color: var(--accent); font-size: .8rem; margin-top: 4px; }
+    .remote-spec-foot { margin: 12px 0 0; }
+  </style>
 </head>
 <body>
   <header class="site-header">
@@ -32,6 +55,7 @@
       </a>
 
       <nav class="nav-links" aria-label="页面导航">
+        <a href="#remotes">型号</a>
         <a href="#features">功能列表</a>
         <a href="#how-it-works">工作原理</a>
         <a href="#dongles">蓝牙棒</a>
@@ -72,24 +96,24 @@
       <div class="container intro-grid">
         <div class="intro-copy">
           <h1 class="intro-title">Misay</h1>
-          <p class="intro-desc">把闲置的小米电视 4S 蓝牙语音遥控器（<code>2717:32B8</code>）接入 Windows，作为无线语音输入麦克风与 12 键自定义快捷键控制器使用。</p>
+          <p class="intro-desc">把闲置的小米电视 4S、遥控器 2 或 2 Pro 用作电脑的无线麦克风。语音键用来说话，其余按键可分配给窗口切换、音量或常用快捷键。</p>
           <div class="intro-actions">
             <a href="https://github.com/qiupo/misay" class="btn btn-primary" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
-            <a href="#features" class="btn btn-secondary">查看功能列表</a>
+            <a href="#remotes" class="btn btn-secondary">查看支持型号</a>
           </div>
         </div>
 
         <dl class="spec-grid" aria-label="项目关键规格">
           <div class="spec-cell">
             <dt>适配遥控器</dt>
-            <dd>小米电视 4S (2717:32B8)</dd>
+            <dd>小米电视 4S / 遥控器 2 / 2 Pro</dd>
           </div>
           <div class="spec-cell">
             <dt>运行平台</dt>
-            <dd>Windows 10 / 11 x64</dd>
+            <dd>Windows 10 / 11 · macOS</dd>
           </div>
           <div class="spec-cell">
-            <dt>实测音频流</dt>
+            <dt>4S 实测起流</dt>
             <dd>143 ms 起流 · 0 丢帧</dd>
           </div>
           <div class="spec-cell">
@@ -111,11 +135,11 @@
           <article class="feature-card feature-wide">
             <div class="wide-columns wide-align-center">
               <div class="card-stack">
-                <h3 class="card-title">无线语音麦克风与 3 种收音模式</h3>
+                <h3 class="card-title">无线语音麦克风与收音模式</h3>
                 <ul class="feature-list">
-                  <li>通过 <code>PyAV</code> 流式解码 16 kHz mSBC 音频，重采样至 48 kHz 后送入 <code>VB-CABLE</code> 虚拟麦克风。</li>
+                  <li>解码 16 kHz mSBC 或 IMA-ADPCM，并重采样至 48 kHz，送入 VB-CABLE 或 BlackHole 虚拟麦克风。</li>
                   <li>控制面板提供实时 VU 电平条、增益调节（<code>0.2x - 4.0x</code>）、松手尾音缓冲（防吞尾字）与 1 秒 440 Hz 测试音。</li>
-                  <li>通过 <code>Report 4</code> 独立开关麦指令控制传流，支持 3 种模式实时切换且无需重连蓝牙。</li>
+                  <li>4S 可按住、点按或常开；2 / 2 Pro 仅在按住语音键时收音，但可联动点按型语音输入法。</li>
                 </ul>
               </div>
 
@@ -127,7 +151,7 @@
                 </div>
                 <div class="mode-panel" aria-live="polite">
                   <p id="mic-mode-title" class="mode-panel-title">长按说话（默认）</p>
-                  <p id="mic-mode-desc" class="mode-panel-desc">按住语音键开麦收音，松手后保留一段尾音缓冲再停止传流，耗电最低。</p>
+                  <p id="mic-mode-desc" class="mode-panel-desc">三款都支持。按住语音键收音，松手时 Misay 可为输入法保留尾音缓冲。</p>
                 </div>
               </div>
             </div>
@@ -151,10 +175,10 @@
           </article>
 
           <article class="feature-card">
-            <h3 class="card-title">12 键可视化映射与多窗口切换</h3>
+            <h3 class="card-title">按键映射与多窗口切换</h3>
             <ul class="feature-list">
               <li>左侧实体遥控器图示实时高亮按下的键，右侧支持常用动作下拉与键盘录制（录制期间自动暂停桌面按键注入）。</li>
-              <li>支持一键恢复默认映射或单独禁用按键（电源键默认禁用）。</li>
+              <li>4S 有 11 个可映射键；2 / 2 Pro 有 12 个，TV / 直播键默认静音。三款的语音键都固定用于说话。</li>
               <li>按动作自适应长按行为：方向键、翻页、退格、音量、撤销与窗口切换支持长按连发；确认、返回、静音、播放暂停与关闭标签单次触发防误触；空格长按保持按下状态。</li>
               <li>内置 4 种窗口切换动作：</li>
             </ul>
@@ -192,32 +216,51 @@
       </div>
     </section>
 
+    <section id="remotes" class="section">
+      <div class="container">
+        <h2 class="section-title">支持的遥控器</h2>
+        <p id="remote-matrix-note" class="section-lead">配对后自动识别。使用 USB 直通可读取全部实体按键；Windows 通过系统 WinUSB 连接，无需额外内核驱动或关闭 Secure Boot。</p>
+        <div class="remote-spec-frame" role="region" aria-labelledby="remote-matrix-caption" tabindex="0">
+          <table class="remote-spec-table" aria-describedby="remote-matrix-note">
+            <caption id="remote-matrix-caption">三款型号能力对照</caption>
+            <thead><tr><th scope="col">型号</th><th scope="col">状态</th><th scope="col">语音与收音模式</th><th scope="col">按键</th><th scope="col">供电</th><th scope="col">Mac 内置蓝牙</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">小米电视 4S <code>2717:32B8</code></th><td><strong>实机验证</strong></td><td><strong>HID-mSBC</strong><br>按住 / 点按 / 常开 · 待机手势</td><td>12 键 / 11 个可映射</td><td>7 号电池 × 2</td><td>语音需独立 USB 蓝牙棒</td></tr>
+              <tr><th scope="row">小米遥控器 2 <code>RC001</code></th><td>协议预适配</td><td><strong>ATVV · IMA-ADPCM</strong><br>按住说话</td><td>13 键 / 12 个可映射</td><td>7 号电池 × 2</td><td>可直连语音</td></tr>
+              <tr><th scope="row">小米遥控器 2 Pro <code>RC003 / ARN9</code></th><td>协议预适配</td><td><strong>ATVV · IMA-ADPCM</strong><br>按住说话</td><td>13 键 / 12 个可映射</td><td>Type-C · 显示充电状态</td><td>可直连语音</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="section-lead remote-spec-foot">为什么 2 / 2 Pro 仅开放按住说话：4S 的私有协议有可由电脑控制的 <code>Report 4</code> 麦克风开关，而 2 / 2 Pro 的 ATVV <code>0x03</code> 固件会在松开语音键时立即停麦（非软件功能缺失）。Misay 仍每 ~2.5 秒发送 <code>MIC_EXTEND</code> 防止长按 ~5.7 秒截断，并可桥接点按型输入法。2 / 2 Pro 使用 Mac 内置蓝牙时，若需完整 13 键映射，请改用独立 USB 蓝牙棒；目前两款为协议预适配，欢迎在 <a href="https://github.com/qiupo/misay/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a> 反馈真机测试与诊断报告。</p>
+      </div>
+    </section>
+
     <!-- How it works -->
     <section id="how-it-works" class="section flow-section">
       <div class="container">
         <h2 class="section-title">工作原理</h2>
-        <p class="section-lead">小米 4S 遥控器使用私有 Realtek HID-mSBC 协议，Windows 自带蓝牙内核驱动（<code>BthLEEnum</code>）限制了对 GATT <code>0x1812</code> 语音特征值的访问，因此 Misay 通过 WinUSB 直接走 USB-HCI 接收音频与按键。</p>
+        <p class="section-lead">Misay 配对后自动识别型号。4S 的私有语音通道走 HID-mSBC；2 / 2 Pro 则使用 ATVV 传输音频、HID 传输按键。</p>
 
         <div class="flow-track">
           <div class="flow-node">
             <div class="flow-step">1</div>
-            <h3 class="flow-node-title">遥控器 0x1812</h3>
-            <p class="flow-node-desc">Report 4 控制开麦与停流，Report 6/7/8 发送 60B H2 mSBC 音频帧，Report 1/241 发送按键。</p>
+            <h3 class="flow-node-title">HID-mSBC / ATVV</h3>
+            <p class="flow-node-desc">4S 由 HID Report 4 控制开麦。2 / 2 Pro 由按住语音键触发 ATVV IMA-ADPCM 音频流。</p>
           </div>
           <div class="flow-node">
             <div class="flow-step">2</div>
-            <h3 class="flow-node-title">WinUSB 直通</h3>
-            <p class="flow-node-desc">接管独立蓝牙棒的蓝牙接口，由 Google Bumble 直接建立 BLE 连接（7.5 ms 间隔，MTU 247）。</p>
+            <h3 class="flow-node-title">蓝牙传输</h3>
+            <p class="flow-node-desc">USB 蓝牙棒通过 Bumble 直通（Windows 用 WinUSB，macOS 用 libusb）。Mac 内置蓝牙也可直连 ATVV 语音。</p>
           </div>
           <div class="flow-node">
             <div class="flow-step">3</div>
             <h3 class="flow-node-title">解码与状态机</h3>
-            <p class="flow-node-desc">PyAV 流式解码重采样音频，ToggleKeyMachine 处理点按开关，InputInjector 管理按键与黏滞组合键。</p>
+            <p class="flow-node-desc">Misay 解码音频并重采样，同时按遥控器型号处理语音键行为和快捷键映射。</p>
           </div>
           <div class="flow-node">
             <div class="flow-step">4</div>
             <h3 class="flow-node-title">虚拟麦与桌面输入</h3>
-            <p class="flow-node-desc">音频输出至 VB-CABLE（CABLE Input -> Output），同时向系统发送输入法快捷键或窗口切换指令。</p>
+            <p class="flow-node-desc">音频送入 VB-CABLE 或 BlackHole；按配置发送输入法快捷键或窗口切换指令。</p>
           </div>
         </div>
       </div>
@@ -242,13 +285,13 @@
             <article class="dongle-card">
               <div class="dongle-top">
                 <h3 class="dongle-name">Realtek RTL8761BU / BW</h3>
-                <span class="dongle-price">T1 推荐 · 约 ¥15-39</span>
+                <span class="dongle-price">T1 推荐 · 约 ¥19-45</span>
               </div>
-              <p class="dongle-note">常见于 TP-Link UB500、ASUS BT500、绿联 CM390（瑞昱版）。Bumble 社区兼容性较好，接管前自动缓存 DriverStore 固件。</p>
+              <p class="dongle-note">迷你首选 <strong>TP-Link UB500</strong>（Nano 迷你尺寸、<code>2357:0604</code>，批次最一致），平价备选绿联 CM390（务必认准蓝牙 5.0 瑞昱版）与 ASUS BT500。接管前自动拉取/缓存固件。</p>
             </article>
 
             <div class="avoid-box">
-              <strong>不推荐芯片：</strong>杂牌 CSR 4.0（硬件 ID <code>0A12:0001</code>）及部分 <code>ATS2851 / BR8041</code> 低价免驱棒，在原始 USB-HCI 模式下易出现重置超时或配对不稳定。
+              <strong>不推荐芯片：</strong>杂牌 CSR 4.0（硬件 ID <code>0A12:0001</code>）、<strong>绿联 CM591（蓝牙 5.3 炬力 <code>ATS2851</code>）</strong>、<strong>CM748（蓝牙 5.4）</strong>及其他非瑞昱低价免驱棒，在原始 USB-HCI 模式下易出现重置超时或配对不稳定。
             </div>
           </div>
 
@@ -301,12 +344,16 @@
 
           <div class="accordion">
             <details>
+              <summary>为什么小米遥控器 2 / 2 Pro 不支持点按开关、常开麦克风和待机手势？</summary>
+              <p class="faq-body">这是遥控器固件协议本身的差异，不是 Misay 限制。4S 暴露了可由电脑主动控制的 Report 4 麦克风总开关，松手后仍可继续收音；而 2 / 2 Pro 采用 Google ATVV（0x03 Hold-to-Talk）协议，没有 Report 4，固件会在松开语音键时立即发送 AUDIO_STOP 断流。Misay 仍会每 ~2.5 秒发送 MIC_EXTEND 防止长按 ~5.7 秒自动截断，并可为点按型语音输入法桥接按键行为。若后续真机测试证实某些固件允许未按键时用 MIC_OPEN 持续开麦，再评估放开。</p>
+            </details>
+            <details>
               <summary>GitHub Releases 中的 Misay-Setup.exe 包含第三方闭源驱动或固件吗？</summary>
               <p class="faq-body">不包含。安装包由 GitHub Actions 自动构建并通过干净包校验，不含任何 VB-CABLE 或 Realtek 固件二进制。首次使用时会在本机自动从 VB-Audio 官方源下载 VB-CABLE，并按「Windows DriverStore 自动提取 → linux-firmware 在线拉取 → 控制面板手动导入」获取蓝牙冷启动固件。</p>
             </details>
             <details>
               <summary>使用电脑内置蓝牙可以吗？</summary>
-              <p class="faq-body">可以，但接管内置蓝牙会停用 Windows 原生蓝牙功能，导致原有蓝牙耳机、鼠标或键盘断开连接。若平时需要使用其他蓝牙设备，建议使用独立的 USB 蓝牙棒。</p>
+              <p class="faq-body">Mac 内置蓝牙可直连 2 / 2 Pro 的 ATVV 语音，但 4S 或 2 / 2 Pro 的完整按键映射请使用独立 USB 蓝牙棒。Windows 建议独立蓝牙棒，以免接管内置蓝牙后断开已有外设。</p>
             </details>
             <details>
               <summary>支持哪些语音输入软件？</summary>

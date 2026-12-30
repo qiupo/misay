@@ -7,6 +7,16 @@
 
 ---
 
+## 内置适配参考
+
+| Profile | 型号与语音 | 按键与供电 |
+| --- | --- | --- |
+| [`xiaomi_4s_hid_msbc.py`](../misay/plugins/remotes/xiaomi_4s_hid_msbc.py) | `2717:32B8` · HID-mSBC；按住、点按、常开和待机手势 | 12 键，11 个可映射；7 号电池 × 2 |
+| [`xiaomi_2_atvv.py`](../misay/plugins/remotes/xiaomi_2_atvv.py) | `RC001` · ATVV IMA-ADPCM；仅按住 | 13 键，12 个可映射；7 号电池 × 2 |
+| [`xiaomi_2_pro_atvv.py`](../misay/plugins/remotes/xiaomi_2_pro_atvv.py) | `RC003` / `ARN9` · ATVV IMA-ADPCM；仅按住。`ARN9` 用低半字节优先 | 13 键，12 个可映射；Type-C，`0x2BED` 充电 / 外接供电状态 |
+
+Windows 的系统 WinUSB 直通可读取完整 13 键，不需额外内核驱动或关闭 Secure Boot。Mac 内置蓝牙可以直连 2 / 2 Pro 的 ATVV 语音，但如果 HID 不可用，完整映射需改用独立 USB 蓝牙棒；4S 的私有 HID 语音始终走 USB-HCI。
+
 ## 0. 先采集本机硬件诊断报告
 
 - 图形界面：打开 **Misay 控制面板 → 安装向导 & 设备维护 → 一键复制 AI 硬件诊断报告**。
@@ -51,14 +61,14 @@
 2. 参考模板 `misay/plugins/remotes/_template.py`，在 `%LOCALAPPDATA%\Misay\plugins\remotes\<你的遥控器>.py` 新建插件并继承 `RemoteProfile`：
    - 设置 `priority = 50`、`name_keywords`、`hid_service_uuid`、`mic_enable_report_id`。
    - 实现 `get_mic_enable_payload(enable)`、`parse_voice_control(rid, raw)`、`extract_audio_frame(rid, raw, pending_20b)`、`parse_non_voice_keys(rid, rtype, raw)`。
-   - 如新遥控器音频编码不是 mSBC（例如 IMA-ADPCM / Opus），建议提交 PR 扩展 `misay/audio_bridge.py` 的解码器注册表。
+   - ATVV 设备优先复用 `misay/atvv_protocol.py`，并按观察到的 DIS、广播与报告描述声明能力、按键和配对提示；mSBC 设备可参考 4S。若遇到不支持的编码（如 Opus），再考虑扩展解码路径。
 3. 重启 `Misay.exe`，配对并查看 `%LOCALAPPDATA%\Misay\misay.log` 中的 `VOICE_CTRL` / `KEY_DOWN` 确认键码与音频流。
 
 ---
 
 ## 3. 移植到 macOS 或 Linux
 
-Misay 的核心协议解析、mSBC 解码（PyAV）、`ToggleKeyMachine` 状态机和 Web UI 都是跨平台的。移植时只需替换 Windows 专属层：
+Misay 的核心协议解析、mSBC 解码（PyAV）、ATVV IMA-ADPCM 解码、`ToggleKeyMachine` 状态机和 Web UI 都是跨平台的。移植时只需替换 Windows 专属层：
 
 | 模块 | Windows（当前） | macOS（已实现） | Linux 建议替换 |
 | --- | --- | --- | --- |

@@ -1,7 +1,7 @@
 ; Inno Setup script for Misay 小米遥控器语音桥 (clean installer, no proprietary blobs)
 #define MyAppName "Misay 小米遥控器语音桥"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 #ifndef LangFile
   #define LangFile "compiler:Languages\ChineseSimplified.isl"
