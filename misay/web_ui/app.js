@@ -2278,8 +2278,10 @@
     setText("battery-text", pct === null ? "" : `${pct}%`);
     power.hidden = !powerText;
     setText("battery-power-text", powerText);
-    batWrap.querySelectorAll(".bat-bar").forEach((bar, i) => {
-      bar.classList.toggle("is-filled", pct !== null && i < Math.ceil(pct / 20));
+    const batBars = batWrap.querySelectorAll(".bat-bar");
+    const filledBars = pct === null || !batBars.length ? 0 : Math.ceil((pct * batBars.length) / 100);
+    batBars.forEach((bar, i) => {
+      bar.classList.toggle("is-filled", i < filledBars);
     });
 
     const liveTag = document.getElementById("live-micro-tag");

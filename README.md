@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://qiupo.github.io/misay/"><img src="https://img.shields.io/badge/Homepage-qiupo.github.io%2Fmisay-FF6A13?style=flat-square" alt="项目首页"></a>
-  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-1e293b?style=flat-square" alt="版本 v1.1.0"></a>
+  <a href="https://github.com/qiupo/misay/releases"><img src="https://img.shields.io/badge/Release-v1.1.1-1e293b?style=flat-square" alt="版本 v1.1.1"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.13+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" alt="MIT License"></a>
@@ -227,7 +227,7 @@ python -m venv .venv
 # 启动控制面板与系统托盘
 .\.venv\Scripts\python.exe -m misay --tray
 
-# 构建独立 exe 与 Misay-Setup-1.1.0.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
+# 构建独立 exe 与 Misay-Setup-1.1.1.exe（自动准备图标、PyInstaller 与 Inno Setup 7）
 .\.venv\Scripts\python.exe packaging\build_windows.py
 ```
 

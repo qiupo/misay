@@ -596,23 +596,30 @@ a:hover {
 .dock-battery {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   font-size: var(--fs-xs);
   color: var(--text-2);
 }
 
 .bat-bars {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 3px;
+  flex: 1 1 72px;
+  min-width: 0;
+  gap: 2px;
+  padding: 3px 4px;
+  border-radius: 6px;
+  background: var(--well);
+  box-shadow: var(--shadow-well);
 }
 
 .bat-bar {
-  width: 12px;
+  flex: 1 1 0;
+  min-width: 3px;
   height: 7px;
   border-radius: 2px;
-  background: var(--well-deep);
+  background: var(--border);
   transition: background var(--t-base) var(--ease-std);
 }
 
@@ -637,6 +644,8 @@ a:hover {
 }
 
 .bat-text {
+  flex: none;
+  white-space: nowrap;
   font-weight: 600;
   color: var(--text-2);
 }
@@ -3962,13 +3971,11 @@ dialog::backdrop {
   font-weight: 650;
   white-space: nowrap;
 }
-.dock-battery { gap: 6px; justify-content: flex-start; }
-.bat-bar { width: 8px; }
 .battery-power {
   display: inline-flex;
+  flex: none;
   gap: 2px;
   align-items: center;
-  margin-inline-start: auto;
   color: var(--ok-text);
   white-space: nowrap;
   font-weight: 650;
@@ -4218,9 +4225,9 @@ dialog::backdrop {
   .dock-model { gap: 4px; }
   .dock-reconnect { width: 100%; }
   .dock-reconnect-label, .status-pill #conn-text { display: inline; }
-  .bat-bars { display: inline-flex; }
-  .bat-bar { width: 5px; }
-  .dock-battery { flex-wrap: wrap; }
+  .bat-bars { display: flex; flex-basis: 56px; }
+  .bat-bar { min-width: 2px; }
+  .dock-battery { gap: 4px 6px; flex-wrap: wrap; }
   .battery-power { margin-inline-start: 0; }
   .mapping-layout { grid-template-columns: 194px minmax(0, 1fr); gap: 14px; }
 }
@@ -4242,6 +4249,8 @@ dialog::backdrop {
   .model-segments .seg-btn, .bat-bar, .rc-mic-matrix { transition: none; }
 }
 @media (forced-colors: active) {
+  .bat-bars { border: 1px solid CanvasText; }
+  .bat-bar.is-filled { background: Highlight; forced-color-adjust: none; }
   .remote-shell, .remote-shell .rc-vol-pill, .mini-shell { border: 1px solid CanvasText; }
   .remote-shell [data-token]:focus-visible { outline: 2px solid Highlight; }
   .remote-shell [data-token].is-active, .mini-btn-glow { color: HighlightText; background: Highlight; forced-color-adjust: none; }

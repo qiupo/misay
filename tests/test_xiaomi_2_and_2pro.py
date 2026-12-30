@@ -920,6 +920,8 @@ class TestMultiRemoteUiAndDocsContracts(unittest.TestCase):
         ):
             self.assertIn(needle, html)
 
+        self.assertEqual(html.count('class="bat-bar"'), 10)
+
         css = (ROOT / "misay" / "web_ui" / "style.css").read_text(encoding="utf-8")
         for needle in (
             '[data-layout="xiaomi_2_pro"]',
@@ -929,8 +931,12 @@ class TestMultiRemoteUiAndDocsContracts(unittest.TestCase):
             ".dock-battery.is-charging",
             '.mode-card[aria-disabled="true"]',
             '.pair-layout[data-layout="xiaomi_2_pro"]',
+            "flex: 1 1 72px",
+            "flex: 1 1 0",
         ):
             self.assertIn(needle, css)
+        self.assertNotIn(".bat-bar { width: 8px; }", css)
+        self.assertNotIn(".bat-bar { width: 5px; }", css)
 
         js = (ROOT / "misay" / "web_ui" / "app.js").read_text(encoding="utf-8")
         for needle in (
@@ -942,6 +948,7 @@ class TestMultiRemoteUiAndDocsContracts(unittest.TestCase):
             "power_state",
             "supports_toggle_mic",
             "supports_acoustic_gestures",
+            "Math.ceil((pct * batBars.length) / 100)",
         ):
             self.assertIn(needle, js)
 
