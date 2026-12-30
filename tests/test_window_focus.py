@@ -12,6 +12,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from misay.config import MisayConfig, load_config, sanitize_focus_rules, save_config
 from misay.input_injector import (
@@ -984,68 +985,78 @@ class TestConfigWebAndPackagingWiring(unittest.TestCase):
                 clear_bond_and_reconnect=lambda: None,
                 apply_mic_mode=lambda: None,
             )
-            srv = ControlPanelServer(
-                config=cfg2,
-                audio_bridge=None,
-                ble_bridge=fake_ble,
-                input_injector=injector,
-                get_autostart=lambda: False,
-                set_autostart=lambda v: v,
-            )
-            import misay.web_server as ws_mod
-
-            orig_save = ws_mod.save_config
-            ws_mod.save_config = lambda c: save_config(c, cfg_path)
-            srv.start()
-            try:
-                base = f"http://127.0.0.1:{srv.port}"
-
-                def call(path, method="GET", payload=None):
-                    headers = {"X-Misay-Token": srv.token}
-                    data = None
-                    if payload is not None:
-                        data = json.dumps(payload).encode("utf-8")
-                        headers["Content-Type"] = "application/json"
-                    req = urllib.request.Request(
-                        f"{base}{path}", data=data, headers=headers, method=method
-                    )
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        return json.loads(resp.read().decode("utf-8"))
-
-                st = call("/api/state")
-                self.assertTrue(st["config"]["auto_focus_after_switch"])
-                self.assertEqual(st["config"]["focus_rules"], [])
-
-                wins = call("/api/windows")
-                self.assertEqual(len(wins["windows"]), 2)
-                self.assertEqual(wins["windows"][1]["mode"], FOCUS_MODE_WINDOW_ONLY)
-
-                res = call(
-                    "/api/config",
-                    "POST",
-                    {
-                        "auto_focus_after_switch": False,
-                        "focus_rules": [
-                            {"match": "douyin.exe", "match_type": "process", "mode": "auto_input"},
-                            {"match": "invalid", "mode": "bogus"},
-                        ],
-                    },
+            with (
+                mock.patch("misay.web_server.save_config", lambda c: save_config(c, cfg_path)),
+                mock.patch("misay.web_server.get_runtime_path", return_value=Path(td) / "runtime.json"),
+                mock.patch("misay.web_server.ui_window.close_existing_ui_window"),
+                mock.patch(
+                    "misay.vbcable_manager.get_vbcable_status",
+                    return_value={"installed": False, "speaker_protected": True, "is_default_mic": False},
+                ),
+                mock.patch("misay.winusb_manager.list_bluetooth_usb_dongles", return_value=[]),
+                mock.patch(
+                    "misay.winusb_manager.inspect_system_environment",
+                    return_value={"platform": "win32", "os_name": "Windows 11", "is_admin": True},
+                ),
+                mock.patch("misay.web_server.get_firmware_cache_status", return_value={"files": [], "cache_dir": td}),
+            ):
+                srv = ControlPanelServer(
+                    config=cfg2,
+                    audio_bridge=None,
+                    ble_bridge=fake_ble,
+                    input_injector=injector,
+                    get_autostart=lambda: False,
+                    set_autostart=lambda v: v,
                 )
-                self.assertTrue(res["ok"])
-                self.assertFalse(cfg2.auto_focus_after_switch)
-                self.assertFalse(injector.auto_focus_after_switch)
-                self.assertFalse(res["state"]["config"]["auto_focus_after_switch"])
-                expected_rules = [{"match": "douyin.exe", "match_type": "process", "mode": "auto_input"}]
-                self.assertEqual(cfg2.focus_rules, expected_rules)
-                self.assertEqual(injector.focus_rules, expected_rules)
-                self.assertEqual(res["state"]["config"]["focus_rules"], expected_rules)
+                srv.start()
+                try:
+                    base = f"http://127.0.0.1:{srv.port}"
 
-                wins2 = call("/api/windows")
-                self.assertEqual(wins2["windows"][1]["mode"], FOCUS_MODE_AUTO_INPUT)
-                self.assertEqual(wins2["windows"][1]["source"], "user_rule")
-            finally:
-                srv.stop()
-                ws_mod.save_config = orig_save
+                    def call(path, method="GET", payload=None):
+                        headers = {"X-Misay-Token": srv.token}
+                        data = None
+                        if payload is not None:
+                            data = json.dumps(payload).encode("utf-8")
+                            headers["Content-Type"] = "application/json"
+                        req = urllib.request.Request(
+                            f"{base}{path}", data=data, headers=headers, method=method
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    st = call("/api/state")
+                    self.assertTrue(st["config"]["auto_focus_after_switch"])
+                    self.assertEqual(st["config"]["focus_rules"], [])
+
+                    wins = call("/api/windows")
+                    self.assertEqual(len(wins["windows"]), 2)
+                    self.assertEqual(wins["windows"][1]["mode"], FOCUS_MODE_WINDOW_ONLY)
+
+                    res = call(
+                        "/api/config",
+                        "POST",
+                        {
+                            "auto_focus_after_switch": False,
+                            "focus_rules": [
+                                {"match": "douyin.exe", "match_type": "process", "mode": "auto_input"},
+                                {"match": "invalid", "mode": "bogus"},
+                            ],
+                        },
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertFalse(cfg2.auto_focus_after_switch)
+                    self.assertFalse(injector.auto_focus_after_switch)
+                    self.assertFalse(res["state"]["config"]["auto_focus_after_switch"])
+                    expected_rules = [{"match": "douyin.exe", "match_type": "process", "mode": "auto_input"}]
+                    self.assertEqual(cfg2.focus_rules, expected_rules)
+                    self.assertEqual(injector.focus_rules, expected_rules)
+                    self.assertEqual(res["state"]["config"]["focus_rules"], expected_rules)
+
+                    wins2 = call("/api/windows")
+                    self.assertEqual(wins2["windows"][1]["mode"], FOCUS_MODE_AUTO_INPUT)
+                    self.assertEqual(wins2["windows"][1]["source"], "user_rule")
+                finally:
+                    srv.stop()
 
     def test_ui_and_spec_wiring(self):
         root = Path(__file__).resolve().parent.parent

@@ -334,6 +334,17 @@ class TestFirmwareWebEndpoints(unittest.TestCase):
             orig_save = ws_mod.save_config
             ws_mod.save_config = lambda c: save_config(c, cfg_path)
             with (
+                mock.patch("misay.web_server.get_runtime_path", return_value=Path(td) / "runtime.json"),
+                mock.patch("misay.web_server.ui_window.close_existing_ui_window"),
+                mock.patch(
+                    "misay.vbcable_manager.get_vbcable_status",
+                    return_value={"installed": False, "speaker_protected": True, "is_default_mic": False},
+                ),
+                mock.patch("misay.winusb_manager.list_bluetooth_usb_dongles", return_value=[]),
+                mock.patch(
+                    "misay.winusb_manager.inspect_system_environment",
+                    return_value={"platform": "win32", "os_name": "Windows 11", "is_admin": True},
+                ),
                 mock.patch("misay.web_server.get_firmware_cache_dir", return_value=fw_cache),
                 mock.patch(
                     "misay.web_server.get_firmware_cache_status",
