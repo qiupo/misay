@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -399,104 +400,117 @@ class TestWebServerAPI(unittest.TestCase):
                 apply_mic_mode=lambda: applied.__setitem__("count", applied["count"] + 1),
             )
             injector = InputInjector()
-            srv = ControlPanelServer(
-                config=cfg,
-                audio_bridge=None,
-                ble_bridge=fake_ble,
-                input_injector=injector,
-                get_autostart=lambda: False,
-                set_autostart=lambda v: v,
-            )
-            # Avoid touching real user config during test
-            import misay.web_server as ws_mod
-            orig_save = ws_mod.save_config
-            ws_mod.save_config = lambda c: save_config(c, cfg_path)
-            srv.start()
-            try:
-                base = f"http://127.0.0.1:{srv.port}"
-                # Unauthorized request must return 401
-                with self.assertRaises(urllib.error.HTTPError) as ctx:
-                    urllib.request.urlopen(f"{base}/api/ping", timeout=3)
-                self.assertEqual(ctx.exception.code, 401)
-
-                def call(path, method="GET", payload=None):
-                    headers = {"X-Misay-Token": srv.token}
-                    data = None
-                    if payload is not None:
-                        data = json.dumps(payload).encode("utf-8")
-                        headers["Content-Type"] = "application/json"
-                    req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        return json.loads(resp.read().decode("utf-8"))
-
-                ping = call("/api/ping")
-                self.assertTrue(ping["ok"])
-
-                preset_res = call("/api/preset", "POST", {"preset": "wetype"})
-                self.assertTrue(preset_res["ok"])
-                self.assertEqual(cfg.voice_preset, "wetype")
-
-                map_res = call("/api/mappings", "POST", {"token": "kbd:0xF1", "keys": ["lctrl", "w"]})
-                self.assertEqual(map_res["button_mappings"]["kbd:0xF1"], ["lctrl", "w"])
-                self.assertEqual(map_res["button_hold_behaviors"]["kbd:0xF1"]["kind"], "tap_once")
-
-                sticky_res = call("/api/mappings", "POST", {"token": "kbd:0x65", "keys": ["sticky:lalt+tab"]})
-                self.assertEqual(sticky_res["button_mappings"]["kbd:0x65"], ["sticky:lalt+tab"])
-                self.assertEqual(sticky_res["button_hold_behaviors"]["kbd:0x65"]["kind"], "sticky")
-
-                rec_res = call("/api/recording-keys", "POST", {"paused": True})
-                self.assertTrue(rec_res["paused"])
-                self.assertTrue(injector.paused)
-
-                release_calls = {"count": 0}
-                orig_release_all = injector.release_all_held
-
-                def _spy_release_all():
-                    release_calls["count"] += 1
-                    return orig_release_all()
-
-                injector.release_all_held = _spy_release_all
+            with (
+                mock.patch("misay.web_server.save_config", lambda c: save_config(c, cfg_path)),
+                mock.patch("misay.web_server.get_runtime_path", return_value=Path(td) / "runtime.json"),
+                mock.patch("misay.web_server.ui_window.close_existing_ui_window"),
+                mock.patch(
+                    "misay.vbcable_manager.get_vbcable_status",
+                    return_value={"installed": False, "speaker_protected": True, "is_default_mic": False},
+                ),
+                mock.patch("misay.winusb_manager.list_bluetooth_usb_dongles", return_value=[]),
+                mock.patch(
+                    "misay.winusb_manager.inspect_system_environment",
+                    return_value={"platform": "win32", "os_name": "Windows 11", "is_admin": True},
+                ),
+                mock.patch("misay.web_server.get_firmware_cache_status", return_value={"files": [], "cache_dir": td}),
+                mock.patch("misay.rtk_v2_firmware.get_firmware_cache_status", return_value={"files": [], "cache_dir": td}),
+                mock.patch("misay.diagnostics._list_driverstore_bt_firmware", return_value=[]),
+                mock.patch("misay.diagnostics._list_audio_endpoints_summary", return_value=[]),
+            ):
+                srv = ControlPanelServer(
+                    config=cfg,
+                    audio_bridge=None,
+                    ble_bridge=fake_ble,
+                    input_injector=injector,
+                    get_autostart=lambda: False,
+                    set_autostart=lambda v: v,
+                )
+                srv.start()
                 try:
-                    km_off = call("/api/config", "POST", {"enable_key_mapping": False})
-                    self.assertTrue(km_off["ok"])
-                    self.assertFalse(cfg.enable_key_mapping)
-                    self.assertEqual(release_calls["count"], 1)
+                    base = f"http://127.0.0.1:{srv.port}"
+                    # Unauthorized request must return 401
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(f"{base}/api/ping", timeout=3)
+                    self.assertEqual(ctx.exception.code, 401)
+
+                    def call(path, method="GET", payload=None):
+                        headers = {"X-Misay-Token": srv.token}
+                        data = None
+                        if payload is not None:
+                            data = json.dumps(payload).encode("utf-8")
+                            headers["Content-Type"] = "application/json"
+                        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    ping = call("/api/ping")
+                    self.assertTrue(ping["ok"])
+
+                    preset_res = call("/api/preset", "POST", {"preset": "wetype"})
+                    self.assertTrue(preset_res["ok"])
+                    self.assertEqual(cfg.voice_preset, "wetype")
+
+                    map_res = call("/api/mappings", "POST", {"token": "kbd:0xF1", "keys": ["lctrl", "w"]})
+                    self.assertEqual(map_res["button_mappings"]["kbd:0xF1"], ["lctrl", "w"])
+                    self.assertEqual(map_res["button_hold_behaviors"]["kbd:0xF1"]["kind"], "tap_once")
+
+                    sticky_res = call("/api/mappings", "POST", {"token": "kbd:0x65", "keys": ["sticky:lalt+tab"]})
+                    self.assertEqual(sticky_res["button_mappings"]["kbd:0x65"], ["sticky:lalt+tab"])
+                    self.assertEqual(sticky_res["button_hold_behaviors"]["kbd:0x65"]["kind"], "sticky")
+
+                    rec_res = call("/api/recording-keys", "POST", {"paused": True})
+                    self.assertTrue(rec_res["paused"])
+                    self.assertTrue(injector.paused)
+
+                    release_calls = {"count": 0}
+                    orig_release_all = injector.release_all_held
+
+                    def _spy_release_all():
+                        release_calls["count"] += 1
+                        return orig_release_all()
+
+                    injector.release_all_held = _spy_release_all
+                    try:
+                        km_off = call("/api/config", "POST", {"enable_key_mapping": False})
+                        self.assertTrue(km_off["ok"])
+                        self.assertFalse(cfg.enable_key_mapping)
+                        self.assertEqual(release_calls["count"], 1)
+                    finally:
+                        injector.release_all_held = orig_release_all
+
+                    mode_res = call("/api/config", "POST", {"mic_mode": "always_on"})
+                    self.assertTrue(mode_res["ok"])
+                    self.assertEqual(cfg.mic_mode, "always_on")
+                    self.assertEqual(applied["count"], 1)
+
+                    mode_res2 = call("/api/config", "POST", {"mic_mode": "toggle"})
+                    self.assertTrue(mode_res2["ok"])
+                    self.assertEqual(cfg.mic_mode, "toggle")
+                    self.assertEqual(applied["count"], 2)
+
+                    state_res = call("/api/state")
+                    self.assertEqual(state_res["version"], __version__)
+                    self.assertEqual(state_res["repo_url"], "https://github.com/qiupo/misay")
+                    self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x51"]["kind"], "hold_repeat")
+                    self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x80"]["kind"], "tap_repeat")
+                    self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x28"]["kind"], "hold_once")
+
+                    diag_res = call("/api/diagnostics")
+                    self.assertIn("markdown", diag_res)
+                    md = diag_res["markdown"]
+                    self.assertIn("Misay 硬件诊断报告", md)
+                    self.assertIn("https://github.com/qiupo/misay", md)
+                    self.assertIn("https://raw.githubusercontent.com/qiupo/misay/main/AGENTS.md", md)
+                    self.assertIn("docs/AI_ADAPTATION_GUIDE.md", md)
+                    self.assertIn("FirmwareProvider", md)
+                    self.assertIn("RemoteProfile", md)
+                    self.assertIn("离线兜底", md)
+                    self.assertNotIn("本仓库", md)
+                    self.assertNotIn("本项目", md)
+                    self.assertNotIn("C:\\Users\\Administrator", md)
                 finally:
-                    injector.release_all_held = orig_release_all
-
-                mode_res = call("/api/config", "POST", {"mic_mode": "always_on"})
-                self.assertTrue(mode_res["ok"])
-                self.assertEqual(cfg.mic_mode, "always_on")
-                self.assertEqual(applied["count"], 1)
-
-                mode_res2 = call("/api/config", "POST", {"mic_mode": "toggle"})
-                self.assertTrue(mode_res2["ok"])
-                self.assertEqual(cfg.mic_mode, "toggle")
-                self.assertEqual(applied["count"], 2)
-
-                state_res = call("/api/state")
-                self.assertEqual(state_res["version"], __version__)
-                self.assertEqual(state_res["repo_url"], "https://github.com/qiupo/misay")
-                self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x51"]["kind"], "hold_repeat")
-                self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x80"]["kind"], "tap_repeat")
-                self.assertEqual(state_res["button_hold_behaviors"]["kbd:0x28"]["kind"], "hold_once")
-
-                diag_res = call("/api/diagnostics")
-                self.assertIn("markdown", diag_res)
-                md = diag_res["markdown"]
-                self.assertIn("Misay 硬件诊断报告", md)
-                self.assertIn("https://github.com/qiupo/misay", md)
-                self.assertIn("https://raw.githubusercontent.com/qiupo/misay/main/AGENTS.md", md)
-                self.assertIn("docs/AI_ADAPTATION_GUIDE.md", md)
-                self.assertIn("FirmwareProvider", md)
-                self.assertIn("RemoteProfile", md)
-                self.assertIn("离线兜底", md)
-                self.assertNotIn("本仓库", md)
-                self.assertNotIn("本项目", md)
-                self.assertNotIn("C:\\Users\\Administrator", md)
-            finally:
-                srv.stop()
-                ws_mod.save_config = orig_save
+                    srv.stop()
 
 
 class TestToggleKeyMachine(unittest.TestCase):
