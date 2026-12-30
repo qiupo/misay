@@ -1,7 +1,7 @@
 ; Inno Setup script for Misay 小米遥控器语音桥 (clean installer, no proprietary blobs)
 #define MyAppName "Misay 小米遥控器语音桥"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.1"
+  #define MyAppVersion "1.1.2"
 #endif
 #ifndef LangFile
   #define LangFile "compiler:Languages\ChineseSimplified.isl"
@@ -46,14 +46,33 @@ Filename: "{app}\{#MyAppExeName}"; Description: "安装完成后立即启动 {#M
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM Misay.exe"; Flags: runhidden; RunOnceId: "KillMisay"
-Filename: "schtasks.exe"; Parameters: "/delete /tn MisayRemoteBridge /f"; Flags: runhidden; RunOnceId: "DelMisayTask"
 
 [Code]
+procedure DeleteMisayScheduledTask();
+var
+  TaskService, RootFolder: Variant;
+begin
+  try
+    TaskService := CreateOleObject('Schedule.Service');
+    TaskService.Connect();
+    RootFolder := TaskService.GetFolder('\');
+    RootFolder.DeleteTask('MisayRemoteBridge', 0);
+  except
+    // Task may not exist or Task Scheduler COM may be unavailable.
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM Misay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('schtasks.exe', '/delete /tn MisayRemoteBridge /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  DeleteMisayScheduledTask();
   Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    DeleteMisayScheduledTask();
 end;

@@ -7,7 +7,6 @@ import asyncio
 import ctypes
 import logging
 import sys
-import tempfile
 import threading
 import time
 from logging.handlers import RotatingFileHandler
@@ -26,7 +25,12 @@ from misay.paths import (
     is_frozen,
     migrate_legacy_data_dir,
 )
-from misay.proc_utils import check_output_hidden, run_hidden
+from misay.win_task_scheduler import (
+    get_current_windows_user,
+    win_delete_task,
+    win_register_task_xml,
+    win_task_exists,
+)
 
 MUTEX_NAME = r"Global\MisayRemoteBridgeMutex"
 TASK_NAME = "MisayRemoteBridge"
@@ -91,6 +95,20 @@ def release_mutex(handle: Optional[int]) -> None:
         k32.CloseHandle(ctypes.c_void_p(handle))
 
 
+def _safe_print(msg: str, *, err: bool = False) -> None:
+    stream = sys.stderr if err else sys.stdout
+    if stream is not None:
+        stream.write(f"{msg}\n")
+        stream.flush()
+
+
+def _log_autostart_cli_error(flag: str, exc: Exception) -> None:
+    try:
+        setup_logging(console=False).exception("Autostart CLI %s failed: %s", flag, exc)
+    except Exception:
+        pass
+
+
 def autostart_status() -> bool:
     if sys.platform == "darwin":
         from misay.mac_platform import macos_autostart_status
@@ -98,30 +116,11 @@ def autostart_status() -> bool:
         return macos_autostart_status()
     if sys.platform != "win32":
         return False
-    res = run_hidden(
-        ["schtasks.exe", "/query", "/tn", TASK_NAME],
-        capture_output=True,
-        text=True,
-        encoding="mbcs" if sys.platform == "win32" else "utf-8",
-        errors="replace",
-    )
-    return res.returncode == 0
+    return win_task_exists(TASK_NAME, logger=logging.getLogger("misay"))
 
 
 def _current_win_user() -> str:
-    try:
-        out = check_output_hidden(["whoami"], text=True, encoding="utf-8", errors="replace").strip()
-        if "\\" in out:
-            return out
-    except Exception:
-        pass
-    try:
-        out = check_output_hidden(["cmd", "/c", "echo %USERNAME%"], text=True).strip()
-        if out and "%" not in out:
-            return out
-    except Exception:
-        pass
-    return "Administrator"
+    return get_current_windows_user()
 
 
 def _autostart_command_and_args() -> tuple[str, str, str]:
@@ -144,16 +143,8 @@ def _macos_autostart_argv() -> tuple[list[str], str]:
     return [str(Path(sys.executable).resolve()), "-m", "misay", "--minimized"], str(repo_root)
 
 
-def install_autostart() -> None:
-    if sys.platform == "darwin":
-        from misay.mac_platform import macos_install_autostart
-
-        argv, work_dir = _macos_autostart_argv()
-        macos_install_autostart(argv, work_dir)
-        return
-    cmd_path, cmd_args, work_dir = _autostart_command_and_args()
-    user_id = _current_win_user()
-    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
+def _build_autostart_task_xml(cmd_path: str, cmd_args: str, work_dir: str, user_id: str) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Misay Xiaomi 4S Bluetooth Remote wireless microphone and shortcut bridge</Description>
@@ -199,21 +190,19 @@ def install_autostart() -> None:
   </Actions>
 </Task>
 """
-    with tempfile.NamedTemporaryFile("w", suffix=".xml", encoding="utf-16", delete=False) as tf:
-        tf.write(xml)
-        xml_path = tf.name
-    try:
-        res = run_hidden(
-            ["schtasks.exe", "/create", "/tn", TASK_NAME, "/xml", xml_path, "/f"],
-            capture_output=True,
-            text=True,
-            encoding="mbcs" if sys.platform == "win32" else "utf-8",
-            errors="replace",
-        )
-        if res.returncode != 0:
-            raise RuntimeError(f"schtasks /create failed ({res.returncode}): {res.stdout} {res.stderr}")
-    finally:
-        Path(xml_path).unlink(missing_ok=True)
+
+
+def install_autostart() -> None:
+    if sys.platform == "darwin":
+        from misay.mac_platform import macos_install_autostart
+
+        argv, work_dir = _macos_autostart_argv()
+        macos_install_autostart(argv, work_dir)
+        return
+    cmd_path, cmd_args, work_dir = _autostart_command_and_args()
+    user_id = _current_win_user()
+    xml = _build_autostart_task_xml(cmd_path, cmd_args, work_dir, user_id)
+    win_register_task_xml(TASK_NAME, xml, logger=logging.getLogger("misay"))
 
 
 def remove_autostart() -> None:
@@ -222,15 +211,7 @@ def remove_autostart() -> None:
 
         macos_remove_autostart()
         return
-    res = run_hidden(
-        ["schtasks.exe", "/delete", "/tn", TASK_NAME, "/f"],
-        capture_output=True,
-        text=True,
-        encoding="mbcs" if sys.platform == "win32" else "utf-8",
-        errors="replace",
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"schtasks /delete failed ({res.returncode}): {res.stdout} {res.stderr}")
+    win_delete_task(TASK_NAME, logger=logging.getLogger("misay"))
 
 
 def run_loopback_test(cfg, logger: logging.Logger) -> int:
@@ -359,16 +340,31 @@ def main(argv=None) -> int:
     set_windows_app_user_model_id()
 
     if args.autostart_status:
-        print("ENABLED" if autostart_status() else "DISABLED")
-        return 0
+        try:
+            _safe_print("ENABLED" if autostart_status() else "DISABLED")
+            return 0
+        except Exception as exc:
+            _log_autostart_cli_error("--autostart-status", exc)
+            _safe_print(f"AUTOSTART_ERROR: {exc}", err=True)
+            return 1
     if args.install_autostart:
-        install_autostart()
-        print("AUTOSTART_INSTALLED")
-        return 0
+        try:
+            install_autostart()
+            _safe_print("AUTOSTART_INSTALLED")
+            return 0
+        except Exception as exc:
+            _log_autostart_cli_error("--install-autostart", exc)
+            _safe_print(f"AUTOSTART_ERROR: {exc}", err=True)
+            return 1
     if args.remove_autostart:
-        remove_autostart()
-        print("AUTOSTART_REMOVED")
-        return 0
+        try:
+            remove_autostart()
+            _safe_print("AUTOSTART_REMOVED")
+            return 0
+        except Exception as exc:
+            _log_autostart_cli_error("--remove-autostart", exc)
+            _safe_print(f"AUTOSTART_ERROR: {exc}", err=True)
+            return 1
 
     ensure_libusb_dll()
 
@@ -538,7 +534,7 @@ def main(argv=None) -> int:
         from misay.tray_app import MisayTrayApp
         from misay.web_server import ControlPanelServer, open_app_window
 
-        # Cache autostart state ONCE at startup (never spawn schtasks inside tray callbacks!).
+        # Cache autostart state ONCE at startup (never touch Task Scheduler inside tray callbacks!).
         autostart_cache = {"enabled": autostart_status()}
 
         def get_autostart_cached() -> bool:

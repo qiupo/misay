@@ -76,7 +76,7 @@ Misay 的核心协议解析、mSBC 解码（PyAV）、ATVV IMA-ADPCM 解码、`T
 | 虚拟麦克风 | `vbcable_manager.py` (`VB-CABLE`) | `vbcable_manager.py` (`BlackHole 2ch` .pkg + CoreAudio 外放保护) | PipeWire / PulseAudio Null Sink + Remap Source |
 | 默认音频切换 | `audio_policy.py` (COM `IPolicyConfig`) | `audio_policy.py` (`CoreAudio.framework` ctypes) | `pactl set-default-source` |
 | 按键注入 | `input_injector.py` (Win32 `SendInput`) | `input_injector.py` (`CGEventPost` + `NSEvent` 媒体键, Accessibility 权限) | `uinput` / `ydotool` / `xdotool` |
-| 托盘/自启 | `tray_app.py` + `schtasks` | `pystray` (`LSUIElement`) + `mac_platform.py` (`LaunchAgent`) | `pystray` + systemd user service |
+| 托盘/自启 | `tray_app.py` + `win_task_scheduler.py` (COM `Schedule.Service`) | `pystray` (`LSUIElement`) + `mac_platform.py` (`LaunchAgent`) | `pystray` + systemd user service |
 | 窗口自动聚焦 | `window_focus.py` (UIA COM) | `window_focus.py` (`ApplicationServices` AXUIElement) | AT-SPI2 / X11 / Wayland |
 
 ---

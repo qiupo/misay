@@ -30,6 +30,7 @@ hiddenimports = [
     "misay.power_monitor",
     "misay.icon_assets",
     "misay.winusb_manager",
+    "misay.win_task_scheduler",
     "misay.vbcable_manager",
     "misay.audio_policy",
     "misay.proc_utils",
