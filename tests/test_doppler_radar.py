@@ -209,6 +209,52 @@ class TestDualFreqDopplerDetector(unittest.TestCase):
         events = det.process_pcm_48k(buf)
         self.assertIn(GESTURE_PUSH, [e.gesture for e in events])
 
+    def test_tilted_oob_noise_floor_and_desktop_24db_snr_still_detects_gesture(self) -> None:
+        # Simulate real desktop headset mic (like HECATE G2 @ ~24 dB carrier SNR with strong steady 16 kHz floor)
+        det = DualFreqDopplerDetector()
+        rng = np.random.default_rng(77)
+        dur_s = 3.2
+        n = int(round(dur_s * DOPPLER_SAMPLE_RATE))
+        t = np.arange(n, dtype=np.float64) / float(DOPPLER_SAMPLE_RATE)
+        # ~24 dB carrier SNR + steady strong out-of-band noise/coil-whine at 15.8 kHz
+        buf = (
+            0.08 * np.sin(2.0 * np.pi * DEFAULT_FREQ_LEFT * t)
+            + 0.08 * np.sin(2.0 * np.pi * DEFAULT_FREQ_RIGHT * t)
+            + 0.015 * np.sin(2.0 * np.pi * 15800.0 * t)
+            + rng.normal(0.0, 0.010, size=n)
+        ).astype(np.float32)
+
+        # Quiet first 1.2s must produce zero false triggers
+        quiet_events = det.process_pcm_48k(buf[: int(1.2 * DOPPLER_SAMPLE_RATE)])
+        self.assertEqual(quiet_events, [])
+
+        # Inject moderate desktop hand push (+95 Hz) after 1.5s -> must NOT be killed by steady 15.8 kHz OOB noise!
+        _add_doppler_echo(buf, 1.55, 0.20, DEFAULT_FREQ_LEFT, shift_hz=+95.0, echo_amp=0.032)
+        _add_doppler_echo(buf, 1.55, 0.20, DEFAULT_FREQ_RIGHT, shift_hz=+95.0, echo_amp=0.032)
+        rest_events = det.process_pcm_48k(buf[int(1.2 * DOPPLER_SAMPLE_RATE) :])
+        self.assertEqual([e.gesture for e in rest_events], [GESTURE_PUSH])
+
+    def test_stronger_retraction_never_flips_leading_push_into_pull(self) -> None:
+        # Reproduce real Windows 88 hand stroke: single-side dominant Push (+55 Hz)
+        # immediately followed 180 ms later by a STRONGER Pull retraction (-60 Hz).
+        det = DualFreqDopplerDetector(cooldown_ms=900)
+        buf = _make_carrier_bed(2.6, seed=88)
+        _add_doppler_echo(buf, 0.80, 0.16, DEFAULT_FREQ_RIGHT, shift_hz=+55.0, echo_amp=0.045)
+        _add_doppler_echo(buf, 0.98, 0.22, DEFAULT_FREQ_RIGHT, shift_hz=-60.0, echo_amp=0.085)
+
+        events = det.process_pcm_48k(buf)
+        self.assertEqual([e.gesture for e in events], [GESTURE_PUSH])
+
+    def test_slightly_off_center_push_not_misclassified_as_swipe(self) -> None:
+        # 25 ms L/R lag on a forward push (<60 ms swipe threshold) must stay Push
+        det = DualFreqDopplerDetector()
+        buf = _make_carrier_bed(2.2, seed=89)
+        _add_doppler_echo(buf, 0.80, 0.18, DEFAULT_FREQ_LEFT, shift_hz=+65.0, echo_amp=0.045)
+        _add_doppler_echo(buf, 0.825, 0.18, DEFAULT_FREQ_RIGHT, shift_hz=+65.0, echo_amp=0.045)
+
+        events = det.process_pcm_48k(buf)
+        self.assertEqual([e.gesture for e in events], [GESTURE_PUSH])
+
 
 class TestSweepSelectionAndConfig(unittest.TestCase):
     def test_select_best_carrier_pair_respects_gap_and_band(self) -> None:

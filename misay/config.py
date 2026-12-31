@@ -227,7 +227,7 @@ DEFAULT_DOPPLER_RADAR: Dict[str, Any] = {
     "enabled": False,
     "freq_left": 18200.0,
     "freq_right": 19200.0,
-    "amplitude": 0.18,
+    "amplitude": 0.26,
     "sensitivity": 1.0,
     "cooldown_ms": 900,
     "input_device": "auto",

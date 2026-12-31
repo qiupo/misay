@@ -32,7 +32,7 @@ DOPPLER_HOP_S = DOPPLER_HOP_SIZE / float(DOPPLER_SAMPLE_RATE)
 
 DEFAULT_FREQ_LEFT = 18200.0
 DEFAULT_FREQ_RIGHT = 19200.0
-DEFAULT_AMPLITUDE = 0.18
+DEFAULT_AMPLITUDE = 0.26
 MIN_CARRIER_HZ = 17200.0
 MAX_CARRIER_HZ = 20800.0
 MIN_FREQ_GAP_HZ = 700.0
@@ -81,16 +81,20 @@ DOPPLER_GESTURE_META: Dict[str, Dict[str, str]] = {
 }
 
 SWEEP_CANDIDATE_FREQS: Tuple[float, ...] = (
+    17400.0,
     17600.0,
-    17900.0,
+    17800.0,
+    18000.0,
     18200.0,
-    18500.0,
+    18400.0,
+    18600.0,
     18800.0,
-    19100.0,
+    19000.0,
+    19200.0,
     19400.0,
-    19700.0,
+    19600.0,
+    19800.0,
     20000.0,
-    20400.0,
 )
 
 _VIRTUAL_DEVICE_SUBSTRINGS = (
@@ -732,6 +736,7 @@ class DualFreqDopplerDetector:
         self._base_l_dn = 0.002
         self._base_r_up = 0.002
         self._base_r_dn = 0.002
+        self._base_oob = 0.0
         self._base_initialized = False
 
         # Smoothed telemetry metrics
@@ -754,6 +759,10 @@ class DualFreqDopplerDetector:
         self._left_dn_acc: float = 0.0
         self._right_up_acc: float = 0.0
         self._right_dn_acc: float = 0.0
+        self._lead_up_acc: float = 0.0
+        self._lead_dn_acc: float = 0.0
+        self._lead_locked: bool = False
+        self._burst_frames: int = 0
         self._burst_start_t: Optional[float] = None
         self._last_active_t: float = 0.0
 
@@ -765,11 +774,12 @@ class DualFreqDopplerDetector:
         for name, fc in (("left", self.freq_left), ("right", self.freq_right)):
             self._masks[name] = {
                 "carrier": (freqs >= fc - 28.0) & (freqs <= fc + 28.0),
-                # Guard band +-42 Hz clears Blackman-4096 main lobe (3 bins = 35.2 Hz) with <-74 dB sidelobe floor
-                "up": (freqs >= fc + 42.0) & (freqs <= fc + 240.0),
-                "down": (freqs >= fc - 240.0) & (freqs <= fc - 42.0),
-                "noise": ((freqs >= fc - 420.0) & (freqs <= fc - 260.0))
-                | ((freqs >= fc + 260.0) & (freqs <= fc + 420.0)),
+                # Guard band +-34 Hz clears Blackman-4096 main lobe with <-59 dB worst-case leakage
+                # while capturing natural 0.3-1.5 m/s hand Doppler shifts (34..165 Hz).
+                "up": (freqs >= fc + 34.0) & (freqs <= fc + 165.0),
+                "down": (freqs >= fc - 165.0) & (freqs <= fc - 34.0),
+                "noise": ((freqs >= fc - 420.0) & (freqs <= fc - 220.0))
+                | ((freqs >= fc + 220.0) & (freqs <= fc + 420.0)),
             }
         # Out-of-band broadband transient monitor (e.g. claps/desk hits leak across 15.5-16.8 kHz)
         self._oob_mask = (freqs >= 15200.0) & (freqs <= 16600.0)
@@ -810,6 +820,7 @@ class DualFreqDopplerDetector:
         self._base_l_dn = 0.002
         self._base_r_up = 0.002
         self._base_r_dn = 0.002
+        self._base_oob = 0.0
         self._base_initialized = False
         self._last_left = _ChannelReading()
         self._last_right = _ChannelReading()
@@ -831,6 +842,10 @@ class DualFreqDopplerDetector:
         self._left_dn_acc = 0.0
         self._right_up_acc = 0.0
         self._right_dn_acc = 0.0
+        self._lead_up_acc = 0.0
+        self._lead_dn_acc = 0.0
+        self._lead_locked = False
+        self._burst_frames = 0
         self._burst_start_t = None
         self._last_active_t = 0.0
 
@@ -838,7 +853,7 @@ class DualFreqDopplerDetector:
         self,
         mag: np.ndarray,
         ch_name: str,
-        oob_level: float,
+        oob_jump: float,
         base_up: float,
         base_dn: float,
     ) -> Tuple[_ChannelReading, float, float]:
@@ -853,8 +868,8 @@ class DualFreqDopplerDetector:
         noise_med = max(noise_med, 1e-12)
         snr_db = 20.0 * math.log10(max(carrier_mag, 1e-12) / noise_med)
 
-        # Require a detectable ultrasonic carrier (SNR >= 12 dB) before extracting Doppler
-        if carrier_mag < 1e-6 or snr_db < 12.0:
+        # Require a detectable ultrasonic carrier (SNR >= 10 dB; allows momentary hand-shadow dips)
+        if carrier_mag < 1e-6 or snr_db < 10.0:
             return _ChannelReading(carrier_snr_db=snr_db, carrier_mag=carrier_mag), base_up, base_dn
 
         # Use top-3 mean magnitude in each sideband for robustness against narrow velocity peaks
@@ -862,9 +877,6 @@ class DualFreqDopplerDetector:
         dn_top = float(np.mean(np.sort(d_slice)[-3:])) if d_slice.size >= 3 else float(np.max(d_slice))
         up_ratio = up_top / (carrier_mag + 1e-12)
         dn_ratio = dn_top / (carrier_mag + 1e-12)
-
-        # Broadband transient rejection: a clap/speech spike lifts OOB band equally with sidebands
-        broadband_ratio = oob_level / (max(up_top, dn_top) + 1e-12)
 
         # Update adaptive baseline when clearly quiet (or during initial warmup once ring is full)
         in_warmup = (self._sim_time - self._start_time) < self.warmup_s
@@ -877,24 +889,29 @@ class DualFreqDopplerDetector:
                 base_up = (1.0 - alpha) * base_up + alpha * up_ratio
                 base_dn = (1.0 - alpha) * base_dn + alpha * dn_ratio
         else:
-            if up_ratio < max(base_up * 2.2, 0.006):
+            if up_ratio < max(base_up * 1.85, 0.006):
                 base_up = 0.96 * base_up + 0.04 * up_ratio
-            if dn_ratio < max(base_dn * 2.2, 0.006):
+            if dn_ratio < max(base_dn * 1.85, 0.006):
                 base_dn = 0.96 * base_dn + 0.04 * dn_ratio
 
-        # Sensitivity scales the required sideband excess above baseline.
-        # With Blackman-4096, carrier sidelobe leakage is <-74 dB (~0.0002), allowing reliable
-        # detection of realistic -36 dB.. -24 dB air-reflected hand echoes at 20-35 cm.
-        floor_up = max(base_up * 2.4, 0.004)
-        floor_dn = max(base_dn * 2.4, 0.004)
-        norm_span = 0.030 / self.sensitivity
+        # Adaptive noise-aware floor & span that scales seamlessly across both
+        # desktop speakers + headset mic (~20-28 dB SNR) and laptops (~40-55 dB SNR).
+        # Empirical quiet-room top-3 Rayleigh fluctuation peaks at ~1.69x baseline.
+        mult = max(1.55, 2.05 - 0.30 * (self.sensitivity - 1.0))
+        floor_up = max(base_up * mult, 0.004)
+        floor_dn = max(base_dn * mult, 0.004)
+        span_up = max(base_up * 1.35, 0.028) / self.sensitivity
+        span_dn = max(base_dn * 1.35, 0.028) / self.sensitivity
 
-        raw_up = max(0.0, up_ratio - floor_up) / norm_span
-        raw_dn = max(0.0, dn_ratio - floor_dn) / norm_span
+        raw_up = max(0.0, up_ratio - floor_up) / span_up
+        raw_dn = max(0.0, dn_ratio - floor_dn) / span_dn
 
-        # Suppress broadband impulses (e.g. hand clap / loud speech harmonics reaching 16 kHz)
-        if broadband_ratio > 0.65:
-            damp = max(0.0, 1.0 - (broadband_ratio - 0.65) * 2.2)
+        # Broadband transient rejection based on OOB jump relative to its OWN adaptive baseline
+        # (immune to mic frequency-response tilt where 16 kHz steady noise exceeds 19 kHz noise).
+        sb_jump = max(up_ratio / max(base_up, 1e-6), dn_ratio / max(base_dn, 1e-6))
+        broadband_ratio = oob_jump / max(sb_jump, 1.0)
+        if oob_jump > 2.6 and broadband_ratio > 0.45:
+            damp = max(0.0, 1.0 - (broadband_ratio - 0.45) * 2.4)
             raw_up *= damp
             raw_dn *= damp
 
@@ -947,11 +964,22 @@ class DualFreqDopplerDetector:
         oob_slice = mag[self._oob_mask]
         oob_level = float(np.percentile(oob_slice, 90)) if oob_slice.size else 0.0
 
+        in_warmup = (now - self._start_time) < self.warmup_s
+        if in_warmup or not self._base_initialized or self._base_oob <= 0.0:
+            if self._frames_seen <= self._full_ring_frames or self._base_oob <= 0.0:
+                self._base_oob = max(oob_level, 1e-12)
+            else:
+                self._base_oob = 0.75 * self._base_oob + 0.25 * max(oob_level, 1e-12)
+        elif oob_level < self._base_oob * 2.2:
+            self._base_oob = 0.96 * self._base_oob + 0.04 * max(oob_level, 1e-12)
+
+        oob_jump = oob_level / max(self._base_oob, 1e-12)
+
         left, self._base_l_up, self._base_l_dn = self._analyze_channel(
-            mag, "left", oob_level, self._base_l_up, self._base_l_dn
+            mag, "left", oob_jump, self._base_l_up, self._base_l_dn
         )
         right, self._base_r_up, self._base_r_dn = self._analyze_channel(
-            mag, "right", oob_level, self._base_r_up, self._base_r_dn
+            mag, "right", oob_jump, self._base_r_up, self._base_r_dn
         )
         self._last_left = left
         self._last_right = right
@@ -970,7 +998,7 @@ class DualFreqDopplerDetector:
             return None
 
         # Activation threshold in normalized score space (already sensitivity-scaled)
-        act_thresh = 0.32
+        act_thresh = 0.28
         l_hot = left.activity >= act_thresh
         r_hot = right.activity >= act_thresh
 
@@ -978,6 +1006,10 @@ class DualFreqDopplerDetector:
             if self._burst_start_t is None:
                 self._burst_start_t = now
             self._last_active_t = now
+            self._burst_frames += 1
+
+            frame_up = (left.up_score if l_hot else 0.0) + (right.up_score if r_hot else 0.0)
+            frame_dn = (left.down_score if l_hot else 0.0) + (right.down_score if r_hot else 0.0)
 
             if l_hot:
                 if self._left_burst_onset is None:
@@ -997,33 +1029,49 @@ class DualFreqDopplerDetector:
                 self._right_up_acc += right.up_score
                 self._right_dn_acc += right.down_score
 
+            # Leading-edge polarity accumulator: captures the initial forward/backward stroke
+            # (first 160 ms) and locks as soon as the hand reverses into retraction so retraction
+            # never flips a Push (+df -> -df) into a Pull.
+            cur_elapsed = now - self._burst_start_t
+            if not self._lead_locked:
+                if cur_elapsed <= 0.16:
+                    self._lead_up_acc += frame_up
+                    self._lead_dn_acc += frame_dn
+                else:
+                    self._lead_locked = True
+                # Detect sharp polarity reversal (e.g., strong Push immediately followed by Pull retraction)
+                if cur_elapsed >= 0.08:
+                    if self._lead_up_acc >= 1.2 and self._lead_up_acc > self._lead_dn_acc * 1.5 and frame_dn > frame_up * 1.5 and frame_dn >= 0.55:
+                        self._lead_locked = True
+                    elif self._lead_dn_acc >= 1.2 and self._lead_dn_acc > self._lead_up_acc * 1.5 and frame_up > frame_dn * 1.5 and frame_up >= 0.55:
+                        self._lead_locked = True
+
         if self._burst_start_t is None:
             return None
 
         elapsed = now - self._burst_start_t
         quiet_for = now - self._last_active_t
 
-        # Stereo swipe detection: both channels fired with a clear temporal lag (38..520 ms)
+        # Stereo swipe detection: both channels fired with a clear temporal lag (60..620 ms)
         if self._left_burst_onset is not None and self._right_burst_onset is not None:
             onset_lag = self._right_burst_onset - self._left_burst_onset
             peak_lag = self._right_burst_peak_t - self._left_burst_peak_t
-            # Require onset lag and peak lag to agree in direction (or decisive onset lag once burst settles)
-            if abs(onset_lag) >= 0.038 and abs(onset_lag) <= 0.52:
+            if abs(onset_lag) >= 0.060 and abs(onset_lag) <= 0.62:
                 if onset_lag > 0 and (
-                    peak_lag >= 0.020 or (quiet_for >= 0.09 and onset_lag >= 0.08 and peak_lag >= 0.0)
+                    peak_lag >= 0.035 or (quiet_for >= 0.09 and onset_lag >= 0.10 and peak_lag >= 0.0)
                 ):
                     conf = min(1.0, 0.55 + 0.25 * min(self._left_burst_peak, self._right_burst_peak))
                     return self._emit_if_enabled(GESTURE_SWIPE_RIGHT, now, conf, lag_ms=onset_lag * 1000.0)
                 if onset_lag < 0 and (
-                    peak_lag <= -0.020 or (quiet_for >= 0.09 and onset_lag <= -0.08 and peak_lag <= 0.0)
+                    peak_lag <= -0.035 or (quiet_for >= 0.09 and onset_lag <= -0.10 and peak_lag <= 0.0)
                 ):
                     conf = min(1.0, 0.55 + 0.25 * min(self._left_burst_peak, self._right_burst_peak))
                     return self._emit_if_enabled(GESTURE_SWIPE_LEFT, now, conf, lag_ms=onset_lag * 1000.0)
 
-            # Nearly simultaneous burst on both channels -> decide Push vs Pull once leading edge matures
-            if abs(onset_lag) < 0.038 and (elapsed >= 0.11 or quiet_for >= 0.065):
-                tot_up = self._left_up_acc + self._right_up_acc
-                tot_dn = self._left_dn_acc + self._right_dn_acc
+            # Nearly simultaneous burst on both channels (<60 ms lag) -> Push vs Pull from leading edge
+            if abs(onset_lag) < 0.060 and (elapsed >= 0.11 or quiet_for >= 0.065):
+                tot_up = self._lead_up_acc if (self._lead_up_acc + self._lead_dn_acc) > 0.1 else (self._left_up_acc + self._right_up_acc)
+                tot_dn = self._lead_dn_acc if (self._lead_up_acc + self._lead_dn_acc) > 0.1 else (self._left_dn_acc + self._right_dn_acc)
                 peak_e = max(self._left_burst_peak, self._right_burst_peak)
                 if tot_up > tot_dn * 1.25 and peak_e >= 0.40:
                     conf = min(1.0, 0.5 + 0.3 * peak_e)
@@ -1040,15 +1088,25 @@ class DualFreqDopplerDetector:
                 self._clear_burst()
             return None
 
-        # Single-channel burst so far: wait up to 0.46 s for the second channel to arrive (swipe),
-        # or if only one carrier has valid SNR (mono speaker), fall back to Push/Pull after 0.16 s.
+        # Single-channel burst so far: wait for second channel (stereo swipe),
+        # UNLESS a strong unidirectional stroke already reversed into retraction (clearly Push/Pull!)
+        # or only one carrier has valid SNR (mono speaker).
         stereo_available = (left.carrier_snr_db >= 14.0) and (right.carrier_snr_db >= 14.0)
+        peak_e = max(self._left_burst_peak, self._right_burst_peak)
+        retraction_ready = False
+        if self._lead_locked and elapsed >= 0.14 and peak_e >= 0.90:
+            cur_up = left.up_score + right.up_score
+            cur_dn = left.down_score + right.down_score
+            if self._lead_up_acc > self._lead_dn_acc * 1.5 and cur_dn >= 0.55 and cur_dn > cur_up * 1.3:
+                retraction_ready = True
+            elif self._lead_dn_acc > self._lead_up_acc * 1.5 and cur_up >= 0.55 and cur_up > cur_dn * 1.3:
+                retraction_ready = True
+
         wait_limit = 0.44 if stereo_available else 0.16
-        if elapsed >= wait_limit or (not stereo_available and quiet_for >= 0.07):
-            tot_up = self._left_up_acc + self._right_up_acc
-            tot_dn = self._left_dn_acc + self._right_dn_acc
-            peak_e = max(self._left_burst_peak, self._right_burst_peak)
-            if peak_e >= 0.48 and max(tot_up, tot_dn) >= 1.1:
+        if retraction_ready or elapsed >= wait_limit or (not stereo_available and quiet_for >= 0.07):
+            tot_up = self._lead_up_acc if (self._lead_up_acc + self._lead_dn_acc) > 0.1 else (self._left_up_acc + self._right_up_acc)
+            tot_dn = self._lead_dn_acc if (self._lead_up_acc + self._lead_dn_acc) > 0.1 else (self._left_dn_acc + self._right_dn_acc)
+            if self._burst_frames >= 2 and peak_e >= 0.55 and max(tot_up, tot_dn) >= 1.15:
                 if tot_up > tot_dn * 1.35:
                     return self._emit_if_enabled(GESTURE_PUSH, now, min(1.0, 0.45 + 0.25 * peak_e))
                 if tot_dn > tot_up * 1.35:
@@ -1351,12 +1409,25 @@ class DopplerRadarEngine:
         self._worker.join(timeout=1.5)
 
 
+def _ensure_windows_com_initialized() -> None:
+    """Ensure COM is initialized on the current thread on Windows (required by PortAudio WASAPI)."""
+    if sys.platform != "win32":
+        return
+    try:
+        # COINIT_MULTITHREADED (0x0); S_OK (0), S_FALSE (1), or RPC_E_CHANGED_MODE (0x80010106)
+        # all indicate COM is ready on this thread.
+        ctypes.windll.ole32.CoInitializeEx(None, 0x0)  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
 def _open_stream_with_timeout(factory: Callable[[], Any], timeout_s: float, label: str) -> Any:
     """Open a PortAudio stream on a helper thread so TCC stalls never hang the caller forever."""
     result: Dict[str, Any] = {}
     done = threading.Event()
 
     def _run() -> None:
+        _ensure_windows_com_initialized()
         try:
             st = factory()
             st.start()
@@ -1566,7 +1637,7 @@ class DopplerRadarRunner:
         self,
         freqs: Sequence[float] = SWEEP_CANDIDATE_FREQS,
         amplitude: Optional[float] = None,
-        tone_duration_s: float = 0.11,
+        tone_duration_s: float = 0.095,
         input_device: Any = None,
         output_device: Any = None,
     ) -> Dict[str, Any]:

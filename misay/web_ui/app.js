@@ -1404,7 +1404,7 @@
     if (cdEl) { cdEl.value = String(cd); syncSliderPct(cdEl); }
     if (cdVal) cdVal.textContent = `${(cd / 1000).toFixed(1)} 秒`;
 
-    const amp = Number(cfg.amplitude ?? 0.18);
+    const amp = Number(cfg.amplitude ?? 0.26);
     const ampEl = document.getElementById("slider-dp-amp");
     const ampVal = document.getElementById("dp-amp-val");
     if (ampEl) { ampEl.value = String(amp); syncSliderPct(ampEl); }

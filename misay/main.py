@@ -332,7 +332,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--doppler-sweep",
         action="store_true",
-        help="Sweep 17.6-20.4 kHz L/R speaker->mic SNR and recommend optimal carrier frequencies",
+        help="Sweep 17.4-20.0 kHz L/R speaker->mic SNR and recommend optimal carrier frequencies",
     )
     parser.add_argument(
         "--doppler-live",
@@ -568,7 +568,7 @@ def main(argv=None) -> int:
         d_runner = DopplerRadarRunner(d_engine, logger=logger)
         try:
             if args.doppler_sweep:
-                print("正在扫描 17.6–20.4 kHz 左右声道扬声器→麦克风高频响应（约 3 秒）…", flush=True)
+                print("正在扫描 17.4–20.0 kHz 左右声道扬声器→麦克风高频响应（约 3 秒）…", flush=True)
                 res = d_runner.run_sweep(
                     input_device=args.doppler_in,
                     output_device=args.doppler_out,
