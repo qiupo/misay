@@ -759,10 +759,28 @@
                   <div class="card">
                     <div class="card-head">
                       <div class="card-title-group">
-                        <h2 class="card-title">雷达参数调节</h2>
+                        <h2 class="card-title">雷达参数与音频设备</h2>
                       </div>
+                      <button type="button" id="btn-dp-refresh-devices" class="btn btn-secondary btn-sm">刷新设备</button>
                     </div>
                     <div class="fader-stack">
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="sel-dp-output" class="control-label">发声扬声器</label>
+                          <span class="range-ends">自动避开 VB-CABLE</span>
+                        </div>
+                        <select id="sel-dp-output" class="select-input dp-device-select" aria-label="发声扬声器"></select>
+                      </div>
+
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="sel-dp-input" class="control-label">接收麦克风</label>
+                          <span class="range-ends">需物理麦克风</span>
+                        </div>
+                        <select id="sel-dp-input" class="select-input dp-device-select" aria-label="接收麦克风"></select>
+                        <p id="dp-device-hint" class="dp-device-hint muted-text" hidden></p>
+                      </div>
+
                       <div class="control-group">
                         <div class="control-label-row">
                           <label for="slider-dp-sens" class="control-label">多普勒灵敏度</label>

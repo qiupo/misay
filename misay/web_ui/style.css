@@ -2307,6 +2307,17 @@ kbd {
   gap: 8px;
 }
 
+.dp-device-select {
+  width: 100%;
+}
+
+.dp-device-hint {
+  margin: 4px 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--warn, #d97706);
+}
+
 /* ============================================================================
  * Card-Row Tables (Replaces ugly bordered spreadsheet tables)
  * ========================================================================= */

@@ -446,6 +446,7 @@
   let lastFocusRulesJson = "";
   let lastAcousticCfgJson = "";
   let lastDopplerCfgJson = "";
+  let lastDopplerDevicesJson = "";
   let dopplerSweeping = false;
   let windowsLoadedOnce = false;
   const agFlashTimers = {};
@@ -1433,6 +1434,8 @@
         : `自检完成：左 ${(rl / 1000).toFixed(1)} kHz (${lDb} dB) / 右 ${(rr / 1000).toFixed(1)} kHz (${rDb} dB)，建议提高音量或检查系统降噪`;
     }
 
+    renderDopplerDeviceSelects(cfg, force);
+
     const tbody = document.getElementById("dp-actions-tbody");
     if (!tbody) return;
     const snapJson = JSON.stringify({ actions: cfg.actions || {}, plat: appState.platform || "" });
@@ -1503,6 +1506,79 @@
       tr.append(tdName, tdKeys, tdSel, tdTest);
       tbody.appendChild(tr);
     });
+  }
+
+  function renderDopplerDeviceSelects(cfg, force = false) {
+    const outSel = document.getElementById("sel-dp-output");
+    const inSel = document.getElementById("sel-dp-input");
+    const hint = document.getElementById("dp-device-hint");
+    if (!outSel || !inSel) return;
+
+    const inv = appState?.doppler_audio_devices || null;
+    const curOut = String(cfg.output_device || "auto");
+    const curIn = String(cfg.input_device || "auto");
+    const snap = JSON.stringify({ inv, curOut, curIn });
+    if (!force && snap === lastDopplerDevicesJson) return;
+    lastDopplerDevicesJson = snap;
+
+    const fillSelect = (sel, list, curVal, autoObj, emptyAutoText) => {
+      sel.replaceChildren();
+      const optAuto = document.createElement("option");
+      optAuto.value = "auto";
+      optAuto.textContent = autoObj?.name
+        ? `自动推荐 · ${autoObj.name}`
+        : emptyAutoText;
+      sel.appendChild(optAuto);
+
+      let matched = curVal === "auto";
+      (Array.isArray(list) ? list : []).forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d.name;
+        const tags = [];
+        if (d.is_virtual) tags.push("虚拟");
+        if (d.is_loopback) tags.push("回环");
+        if (d.is_default) tags.push("默认");
+        const suffix = tags.length ? ` [${tags.join("/")}]` : "";
+        opt.textContent = `${d.name} (${d.channels}ch)${suffix}`;
+        if (d.name === curVal) matched = true;
+        sel.appendChild(opt);
+      });
+      if (!matched && curVal) {
+        const optCustom = document.createElement("option");
+        optCustom.value = curVal;
+        optCustom.textContent = `${curVal} [离线]`;
+        sel.appendChild(optCustom);
+      }
+      sel.value = curVal || "auto";
+    };
+
+    fillSelect(
+      outSel,
+      inv?.outputs,
+      curOut,
+      inv?.auto_output,
+      "自动选择（避开虚拟扬声器）"
+    );
+    fillSelect(
+      inSel,
+      inv?.inputs,
+      curIn,
+      inv?.auto_input,
+      "自动选择（未检测到物理麦）"
+    );
+
+    if (hint) {
+      if (inv && inv.ok !== false && !inv.has_physical_input) {
+        const virtNames = (inv.virtual_only_inputs || []).slice(0, 3).join("、");
+        hint.textContent = virtNames
+          ? `未检测到物理麦克风（仅发现虚拟设备：${virtNames}）。请插入 USB/3.5mm 物理麦克风后点「刷新设备」。`
+          : "未检测到物理麦克风，请插入物理麦克风后点「刷新设备」。";
+        hint.hidden = false;
+      } else {
+        hint.textContent = "";
+        hint.hidden = true;
+      }
+    }
   }
 
   // ── Voice Presets ──
@@ -3325,6 +3401,31 @@
       await saveDopplerRadar({ amplitude: Number(e.target.value) });
     } catch (err) {
       showToast(`保存发射强度失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("sel-dp-output")?.addEventListener("change", async (e) => {
+    try {
+      await saveDopplerRadar({ output_device: e.target.value || "auto" }, "已更新雷达发声扬声器");
+    } catch (err) {
+      showToast(`保存扬声器失败：${err.message}`);
+    }
+  });
+  document.getElementById("sel-dp-input")?.addEventListener("change", async (e) => {
+    try {
+      await saveDopplerRadar({ input_device: e.target.value || "auto" }, "已更新雷达接收麦克风");
+    } catch (err) {
+      showToast(`保存麦克风失败：${err.message}`);
+    }
+  });
+  document.getElementById("btn-dp-refresh-devices")?.addEventListener("click", async () => {
+    try {
+      const inv = await api("/api/doppler-radar/devices");
+      if (appState) appState.doppler_audio_devices = inv;
+      renderDopplerRadar(true);
+      showToast(inv.has_physical_input ? "已刷新音频设备列表" : "已刷新（当前未检测到物理麦克风）");
+    } catch (err) {
+      showToast(`刷新设备失败：${err.message}`);
     }
   });
 

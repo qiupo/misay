@@ -31,8 +31,12 @@ from misay.doppler_radar import (
     GESTURE_SWIPE_LEFT,
     GESTURE_SWIPE_RIGHT,
     DopplerRadarEngine,
+    DopplerRadarRunner,
     DualFreqDopplerDetector,
     DualFreqToneGenerator,
+    _format_no_physical_input_error,
+    _select_safe_audio_devices,
+    list_doppler_audio_devices,
     select_best_carrier_pair,
 )
 from misay.web_server import ControlPanelServer
@@ -179,6 +183,32 @@ class TestDualFreqDopplerDetector(unittest.TestCase):
         events = det.process_pcm_48k(buf)
         self.assertEqual(events, [])
 
+    def test_weak_realistic_far_field_echo_detected_with_blackman_4096(self) -> None:
+        det = DualFreqDopplerDetector()
+        # Realistic -34 dB hand echo (0.005 vs 0.25 direct carrier, ~25-35 cm away)
+        buf = _make_carrier_bed(2.4, carrier_amp=0.25, noise_std=0.0002, seed=42)
+        _add_doppler_echo(buf, 0.85, 0.18, DEFAULT_FREQ_LEFT, shift_hz=+78.0, echo_amp=0.0075)
+        _add_doppler_echo(buf, 0.99, 0.18, DEFAULT_FREQ_RIGHT, shift_hz=+78.0, echo_amp=0.0075)
+
+        events = det.process_pcm_48k(buf)
+        self.assertEqual([e.gesture for e in events], [GESTURE_SWIPE_RIGHT])
+
+    def test_ambiguous_dual_channel_lag_recovers_without_wedging(self) -> None:
+        det = DualFreqDopplerDetector(cooldown_ms=400)
+        buf = _make_carrier_bed(3.6, seed=43)
+        # Conflicting burst: Left starts first, Right peaks early, then Left has a stronger late peak
+        # so onset_lag > 0 while peak_lag < 0 -> must expire cleanly rather than wedging forever.
+        _add_doppler_echo(buf, 0.70, 0.10, DEFAULT_FREQ_LEFT, shift_hz=+80.0, echo_amp=0.025)
+        _add_doppler_echo(buf, 0.78, 0.10, DEFAULT_FREQ_RIGHT, shift_hz=+80.0, echo_amp=0.030)
+        _add_doppler_echo(buf, 0.84, 0.12, DEFAULT_FREQ_LEFT, shift_hz=-95.0, echo_amp=0.060)
+
+        # Follow-up clean push well after ambiguous burst settles -> must still be detected!
+        _add_doppler_echo(buf, 2.20, 0.18, DEFAULT_FREQ_LEFT, shift_hz=+105.0, echo_amp=0.045)
+        _add_doppler_echo(buf, 2.20, 0.18, DEFAULT_FREQ_RIGHT, shift_hz=+105.0, echo_amp=0.045)
+
+        events = det.process_pcm_48k(buf)
+        self.assertIn(GESTURE_PUSH, [e.gesture for e in events])
+
 
 class TestSweepSelectionAndConfig(unittest.TestCase):
     def test_select_best_carrier_pair_respects_gap_and_band(self) -> None:
@@ -197,6 +227,8 @@ class TestSweepSelectionAndConfig(unittest.TestCase):
                 "amplitude": 0.99,    # clamped to 0.45
                 "sensitivity": 3.0,   # clamped to 1.8
                 "cooldown_ms": 100,   # clamped to 300
+                "input_device": "USB Microphone",
+                "output_device": "   ",
                 "actions": {"doppler_push": ["PLAY_PAUSE"]},
             }
         )
@@ -205,6 +237,8 @@ class TestSweepSelectionAndConfig(unittest.TestCase):
         self.assertEqual(clean["amplitude"], 0.45)
         self.assertEqual(clean["sensitivity"], 1.8)
         self.assertEqual(clean["cooldown_ms"], 300)
+        self.assertEqual(clean["input_device"], "USB Microphone")
+        self.assertEqual(clean["output_device"], "auto")
         self.assertEqual(clean["actions"]["doppler_push"], ["play_pause"])
 
         with tempfile.TemporaryDirectory() as td:
@@ -212,10 +246,104 @@ class TestSweepSelectionAndConfig(unittest.TestCase):
             cfg = MisayConfig()
             cfg.doppler_radar["freq_left"] = 18000.0
             cfg.doppler_radar["freq_right"] = 19100.0
+            cfg.doppler_radar["input_device"] = "MacBook Pro麦克风"
             save_config(cfg, p)
             loaded = load_config(p)
             self.assertEqual(loaded.doppler_radar["freq_left"], 18000.0)
             self.assertEqual(loaded.doppler_radar["freq_right"], 19100.0)
+            self.assertEqual(loaded.doppler_radar["input_device"], "MacBook Pro麦克风")
+
+
+class _FakeSoundDevice:
+    def __init__(self, hostapis, devices) -> None:
+        self._hostapis = hostapis
+        self._devices = devices
+
+    def query_hostapis(self):
+        return list(self._hostapis)
+
+    def query_devices(self, device=None, kind=None):
+        if device is not None:
+            return self._devices[int(device)]
+        return list(self._devices)
+
+
+class TestDopplerAudioDeviceSelection(unittest.TestCase):
+    def _make_win88_fake_sd(self, *, with_physical_usb_mic: bool = False) -> _FakeSoundDevice:
+        hostapis = [
+            {"name": "MME", "default_input_device": 1, "default_output_device": 3},
+            {"name": "Windows WASAPI", "default_input_device": 7, "default_output_device": 6},
+            {"name": "Windows WDM-KS", "default_input_device": 10, "default_output_device": 12},
+        ]
+        devices = [
+            {"index": 0, "hostapi": 0, "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 44100.0, "name": "Microsoft Sound Mapper - Input"},
+            {"index": 1, "hostapi": 0, "max_input_channels": 16, "max_output_channels": 0, "default_samplerate": 44100.0, "name": "CABLE Output (VB-Audio Virtual "},
+            {"index": 2, "hostapi": 0, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 44100.0, "name": "Microsoft Sound Mapper - Output"},
+            {"index": 3, "hostapi": 0, "max_input_channels": 0, "max_output_channels": 8, "default_samplerate": 44100.0, "name": "扬声器 (Realtek High Definition Au"},
+            {"index": 4, "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 48000.0, "name": "24G2W1G4 (NVIDIA High Definition Audio)"},
+            {"index": 5, "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 48000.0, "name": "扬声器 (VB-Audio Virtual Cable)"},
+            {"index": 6, "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 48000.0, "name": "扬声器 (Realtek High Definition Audio)"},
+            {"index": 7, "hostapi": 1, "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 48000.0, "name": "CABLE Output (VB-Audio Virtual Cable)"},
+            {"index": 8, "hostapi": 1, "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 48000.0, "name": "麦克风阵列 (网易虚拟音频设备)"},
+            {"index": 9, "hostapi": 1, "max_input_channels": 1, "max_output_channels": 0, "default_samplerate": 48000.0, "name": "Headset Microphone (Oculus Virtual Audio Device)"},
+            {"index": 10, "hostapi": 2, "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 44100.0, "name": "麦克风 (Realtek HD Audio Mic input)"},
+            {"index": 11, "hostapi": 2, "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 44100.0, "name": "立体声混音 (Realtek HD Audio Stereo input)"},
+            {"index": 12, "hostapi": 2, "max_input_channels": 0, "max_output_channels": 8, "default_samplerate": 44100.0, "name": "Speakers (Realtek HD Audio output)"},
+        ]
+        if with_physical_usb_mic:
+            devices.append(
+                {"index": 13, "hostapi": 1, "max_input_channels": 1, "max_output_channels": 0, "default_samplerate": 48000.0, "name": "麦克风 (HECATE G2 GAMING HEADSET)"}
+            )
+        return _FakeSoundDevice(hostapis, devices)
+
+    def test_windows_virtual_only_mics_rejected_and_wasapi_speaker_selected(self) -> None:
+        fake_sd = self._make_win88_fake_sd(with_physical_usb_mic=False)
+        inv = list_doppler_audio_devices(fake_sd)
+        self.assertEqual(inv["hostapi"], "Windows WASAPI")
+        self.assertTrue(inv["has_physical_output"])
+        self.assertFalse(inv["has_physical_input"])
+        self.assertEqual(inv["auto_output"]["index"], 6)
+        self.assertEqual(inv["auto_output"]["name"], "扬声器 (Realtek High Definition Audio)")
+        self.assertIsNone(inv["auto_input"])
+        self.assertEqual(len(inv["virtual_only_inputs"]), 3)
+
+        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(fake_sd)
+        self.assertIsNone(in_idx)
+        self.assertEqual(out_idx, 6)
+        self.assertEqual(out_name, "扬声器 (Realtek High Definition Audio)")
+        err_msg = _format_no_physical_input_error(fake_sd)
+        self.assertIn("CABLE Output", err_msg)
+        self.assertIn("网易虚拟音频设备", err_msg)
+
+    def test_skips_cable_output_default_and_picks_physical_usb_mic(self) -> None:
+        fake_sd = self._make_win88_fake_sd(with_physical_usb_mic=True)
+        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(fake_sd)
+        self.assertEqual(in_idx, 13)
+        self.assertEqual(in_name, "麦克风 (HECATE G2 GAMING HEADSET)")
+        self.assertEqual(out_idx, 6)
+        self.assertEqual(out_name, "扬声器 (Realtek High Definition Audio)")
+
+    def test_explicit_index_and_substring_overrides(self) -> None:
+        fake_sd = self._make_win88_fake_sd(with_physical_usb_mic=True)
+        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(
+            fake_sd,
+            input_device="HECATE",
+            output_device="24G2W1G4",
+        )
+        self.assertEqual(in_idx, 13)
+        self.assertEqual(out_idx, 4)
+        self.assertIn("24G2W1G4", out_name)
+
+        in_idx2, out_idx2, _, _ = _select_safe_audio_devices(
+            fake_sd,
+            input_device="7",
+            output_device=6,
+        )
+        self.assertEqual(in_idx2, 7)
+        self.assertEqual(out_idx2, 6)
+
+        with self.assertRaises(RuntimeError):
+            _select_safe_audio_devices(fake_sd, input_device="NonExistentMic")
 
 
 class _DummyInjector:
@@ -265,6 +393,18 @@ class TestDopplerWebApiAndUiWiring(unittest.TestCase):
                     self.assertIn("doppler_radar", state["config"])
                     self.assertIn("doppler_radar_state", state)
                     self.assertIn("doppler_gesture_meta", state)
+                    self.assertIn("doppler_audio_devices", state)
+
+                    # 1b. Check /api/doppler-radar/devices endpoint
+                    req = urllib.request.Request(
+                        f"{base}/api/doppler-radar/devices",
+                        headers={"X-Misay-Token": srv.token},
+                    )
+                    with urllib.request.urlopen(req, timeout=3) as resp:
+                        devs = json.loads(resp.read().decode("utf-8"))
+                    self.assertIn("inputs", devs)
+                    self.assertIn("outputs", devs)
+                    self.assertIn("has_physical_input", devs)
 
                     # 2. Update doppler config via /api/config
                     req = urllib.request.Request(
@@ -322,6 +462,10 @@ class TestDopplerWebApiAndUiWiring(unittest.TestCase):
             "dp-wave-right",
             "btn-dp-toggle",
             "btn-dp-sweep",
+            "btn-dp-refresh-devices",
+            "sel-dp-output",
+            "sel-dp-input",
+            "dp-device-hint",
             "dp-actions-tbody",
         ):
             self.assertIn(f'id="{el_id}"', html)

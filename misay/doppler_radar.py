@@ -26,7 +26,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 DOPPLER_SAMPLE_RATE = 48000
-DOPPLER_FFT_SIZE = 2048  # 23.4375 Hz/bin @ 48 kHz (~42.7 ms window)
+DOPPLER_FFT_SIZE = 4096  # 11.71875 Hz/bin @ 48 kHz (Blackman window: -74 dB sidelobe floor @ +-42 Hz, ~31 ms FWHM)
 DOPPLER_HOP_SIZE = 1024  # 21.33 ms hop (~46.9 fps)
 DOPPLER_HOP_S = DOPPLER_HOP_SIZE / float(DOPPLER_SAMPLE_RATE)
 
@@ -93,14 +93,81 @@ SWEEP_CANDIDATE_FREQS: Tuple[float, ...] = (
     20400.0,
 )
 
-_VIRTUAL_OUTPUT_SUBSTRINGS = (
+_VIRTUAL_DEVICE_SUBSTRINGS = (
     "cable input",
+    "cable output",
+    "cable in ",
     "vb-audio",
+    "vb-cable",
     "blackhole",
     "soundflower",
     "orayvirtual",
     "virtual",
+    "虚拟",
+    "oculus",
+    "oculusvad",
+    "vdvad",
+    "voicemeeter",
+    "steam streaming",
 )
+
+_LOOPBACK_INPUT_SUBSTRINGS = (
+    "stereo mix",
+    "立体声混音",
+    "what u hear",
+    "wave out mix",
+    "loopback",
+)
+
+_MAPPER_DEVICE_SUBSTRINGS = (
+    "microsoft sound mapper",
+    "primary sound",
+    "主声音",
+)
+
+_HOSTAPI_PRIORITY: Dict[str, int] = {
+    "Core Audio": 0,
+    "Windows WASAPI": 0,
+    "PipeWire": 0,
+    "PulseAudio": 1,
+    "Windows DirectSound": 1,
+    "ALSA": 2,
+    "MME": 2,
+    "Windows WDM-KS": 9,
+}
+
+_SPEAKER_PREFERRED_SUBSTRINGS = (
+    "扬声器",
+    "speaker",
+    "realtek",
+    "macbook",
+    "built-in",
+    "headphone",
+    "耳机",
+)
+
+
+def is_virtual_audio_device(name: str) -> bool:
+    low = str(name or "").lower()
+    return any(tok in low for tok in _VIRTUAL_DEVICE_SUBSTRINGS)
+
+
+def is_loopback_input_device(name: str) -> bool:
+    low = str(name or "").lower()
+    return any(tok in low for tok in _LOOPBACK_INPUT_SUBSTRINGS)
+
+
+def is_mapper_audio_device(name: str) -> bool:
+    low = str(name or "").lower()
+    return any(tok in low for tok in _MAPPER_DEVICE_SUBSTRINGS)
+
+
+def is_physical_doppler_device(name: str, *, is_input: bool) -> bool:
+    if is_mapper_audio_device(name) or is_virtual_audio_device(name):
+        return False
+    if is_input and is_loopback_input_device(name):
+        return False
+    return True
 
 
 @dataclass
@@ -237,58 +304,277 @@ def select_best_carrier_pair(
     return best_pair[0], best_pair[1], round(float(best_score), 1)
 
 
-def _select_safe_audio_devices(sd_mod) -> Tuple[Optional[int], Optional[int], str, str]:
-    """Pick real playback stereo speaker (never virtual mic bridge) and default mic."""
-    devices = sd_mod.query_devices()
-    in_idx: Optional[int] = None
-    out_idx: Optional[int] = None
-    in_name = ""
-    out_name = ""
+def _hostapi_rank(api_name: str) -> int:
+    return _HOSTAPI_PRIORITY.get(str(api_name or ""), 5)
 
+
+def _query_hostapi_entries(sd_mod) -> List[Dict[str, Any]]:
     try:
-        def_in = sd_mod.query_devices(kind="input")
-        if def_in and int(def_in.get("max_input_channels", 0)) >= 1:
-            in_idx = int(def_in["index"])
-            in_name = str(def_in.get("name") or "")
+        raw = sd_mod.query_hostapis()
+        if isinstance(raw, dict):
+            return [raw]
+        return list(raw)
     except Exception:
-        pass
+        return []
 
-    try:
-        def_out = sd_mod.query_devices(kind="output")
-        if def_out and int(def_out.get("max_output_channels", 0)) >= 1:
-            name_low = str(def_out.get("name") or "").lower()
-            if not any(tok in name_low for tok in _VIRTUAL_OUTPUT_SUBSTRINGS):
-                out_idx = int(def_out["index"])
-                out_name = str(def_out.get("name") or "")
-    except Exception:
-        pass
 
-    if out_idx is None:
-        for idx, dev in enumerate(devices):
-            if int(dev.get("max_output_channels", 0)) < 2:
-                continue
-            name = str(dev.get("name") or "")
-            if any(tok in name.lower() for tok in _VIRTUAL_OUTPUT_SUBSTRINGS):
-                continue
-            out_idx = idx
-            out_name = name
-            break
+def _collect_audio_inventory(sd_mod) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """Collect normalized PortAudio input/output entries prioritizing the primary HostAPI."""
+    hostapis = _query_hostapi_entries(sd_mod)
+    devices = list(sd_mod.query_devices())
 
-    if out_idx is None:
-        for idx, dev in enumerate(devices):
-            if int(dev.get("max_output_channels", 0)) >= 1:
-                out_idx = idx
-                out_name = str(dev.get("name") or "")
-                break
+    def _api_info(dev: Dict[str, Any]) -> Tuple[str, int, int, int]:
+        h_idx = int(dev.get("hostapi", -1))
+        if 0 <= h_idx < len(hostapis):
+            h = hostapis[h_idx]
+            name = str(h.get("name") or "")
+            return (
+                name,
+                _hostapi_rank(name),
+                int(h.get("default_input_device", -1)),
+                int(h.get("default_output_device", -1)),
+            )
+        return ("", 5, -1, -1)
 
-    if in_idx is None:
-        for idx, dev in enumerate(devices):
-            if int(dev.get("max_input_channels", 0)) >= 1:
-                in_idx = idx
-                in_name = str(dev.get("name") or "")
-                break
+    all_entries: List[Dict[str, Any]] = []
+    for idx, dev in enumerate(devices):
+        api_name, rank, def_in_idx, def_out_idx = _api_info(dev)
+        name = str(dev.get("name") or "").strip()
+        in_ch = int(dev.get("max_input_channels", 0) or 0)
+        out_ch = int(dev.get("max_output_channels", 0) or 0)
+        sr = int(round(float(dev.get("default_samplerate") or 0.0)))
+        all_entries.append(
+            {
+                "index": idx,
+                "name": name,
+                "hostapi": api_name,
+                "hostapi_rank": rank,
+                "max_input_channels": in_ch,
+                "max_output_channels": out_ch,
+                "default_samplerate": sr,
+                "is_default_input": idx == def_in_idx,
+                "is_default_output": idx == def_out_idx,
+                "is_virtual": is_virtual_audio_device(name),
+                "is_loopback": is_loopback_input_device(name),
+                "is_mapper": is_mapper_audio_device(name),
+            }
+        )
+
+    # Prefer non-WDM-KS entries; on Windows prefer Windows WASAPI when present so the list
+    # is clean, untruncated, 48 kHz native, and excludes unplugged WDM-KS kernel pins.
+    non_wdm = [e for e in all_entries if e["hostapi"] != "Windows WDM-KS"]
+    pool = non_wdm if non_wdm else all_entries
+    preferred_api = ""
+    if pool:
+        best_rank = min(e["hostapi_rank"] for e in pool)
+        best_pool = [e for e in pool if e["hostapi_rank"] == best_rank]
+        if best_pool:
+            preferred_api = best_pool[0]["hostapi"]
+            # If the top API has both inputs or outputs, scope UI listing to it
+            pool = best_pool
+
+    inputs: List[Dict[str, Any]] = []
+    outputs: List[Dict[str, Any]] = []
+    for e in pool:
+        if e["is_mapper"]:
+            continue
+        if e["max_input_channels"] >= 1:
+            is_phys = is_physical_doppler_device(e["name"], is_input=True)
+            inputs.append(
+                {
+                    "index": e["index"],
+                    "name": e["name"],
+                    "hostapi": e["hostapi"],
+                    "channels": e["max_input_channels"],
+                    "default_samplerate": e["default_samplerate"],
+                    "is_default": e["is_default_input"],
+                    "is_virtual": e["is_virtual"],
+                    "is_loopback": e["is_loopback"],
+                    "is_physical": is_phys,
+                }
+            )
+        if e["max_output_channels"] >= 1:
+            is_phys = is_physical_doppler_device(e["name"], is_input=False)
+            outputs.append(
+                {
+                    "index": e["index"],
+                    "name": e["name"],
+                    "hostapi": e["hostapi"],
+                    "channels": e["max_output_channels"],
+                    "default_samplerate": e["default_samplerate"],
+                    "is_default": e["is_default_output"],
+                    "is_virtual": e["is_virtual"],
+                    "is_loopback": False,
+                    "is_physical": is_phys,
+                }
+            )
+
+    def _out_sort_key(item: Dict[str, Any]) -> Tuple[int, int, int, int, int]:
+        low = item["name"].lower()
+        speaker_bonus = 0 if any(tok in low for tok in _SPEAKER_PREFERRED_SUBSTRINGS) else 1
+        return (
+            0 if item["is_physical"] else 1,
+            0 if item["channels"] >= 2 else 1,
+            0 if item["is_default"] else 1,
+            speaker_bonus,
+            item["index"],
+        )
+
+    def _in_sort_key(item: Dict[str, Any]) -> Tuple[int, int, int]:
+        return (
+            0 if item["is_physical"] else 1,
+            0 if item["is_default"] else 1,
+            item["index"],
+        )
+
+    inputs.sort(key=_in_sort_key)
+    outputs.sort(key=_out_sort_key)
+    return inputs, outputs, preferred_api
+
+
+def list_doppler_audio_devices(sd_mod=None) -> Dict[str, Any]:
+    """Return structured audio device inventory for ultrasonic Doppler radar."""
+    if sd_mod is None:
+        try:
+            import sounddevice as sd_mod
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "hostapi": "",
+                "inputs": [],
+                "outputs": [],
+                "auto_input": None,
+                "auto_output": None,
+                "has_physical_input": False,
+                "has_physical_output": False,
+                "virtual_only_inputs": [],
+            }
+
+    inputs, outputs, preferred_api = _collect_audio_inventory(sd_mod)
+    phys_inputs = [d for d in inputs if d["is_physical"]]
+    phys_outputs = [d for d in outputs if d["is_physical"]]
+    auto_in = phys_inputs[0] if phys_inputs else None
+    auto_out = phys_outputs[0] if phys_outputs else None
+    virtual_only_inputs = [d["name"] for d in inputs if not d["is_physical"]] if not phys_inputs else []
+    return {
+        "ok": True,
+        "hostapi": preferred_api,
+        "inputs": inputs,
+        "outputs": outputs,
+        "auto_input": auto_in,
+        "auto_output": auto_out,
+        "has_physical_input": bool(phys_inputs),
+        "has_physical_output": bool(phys_outputs),
+        "virtual_only_inputs": virtual_only_inputs,
+    }
+
+
+def _resolve_explicit_audio_device(
+    sd_mod,
+    spec: Any,
+    *,
+    is_input: bool,
+) -> Tuple[int, str]:
+    """Resolve an explicit device index or name/substring (preferring primary HostAPI)."""
+    kind_label = "麦克风" if is_input else "扬声器"
+    ch_key = "max_input_channels" if is_input else "max_output_channels"
+    devices = list(sd_mod.query_devices())
+    hostapis = _query_hostapi_entries(sd_mod)
+
+    raw = str(spec).strip()
+    if isinstance(spec, int) or (raw.isdigit()):
+        idx = int(spec)
+        if 0 <= idx < len(devices) and int(devices[idx].get(ch_key, 0) or 0) >= 1:
+            return idx, str(devices[idx].get("name") or "")
+        raise RuntimeError(f"指定的{kind_label}设备索引无效或不支持该方向：{spec}")
+
+    needle = raw.lower()
+    candidates: List[Tuple[int, int, int, int, str]] = []
+    for idx, dev in enumerate(devices):
+        if int(dev.get(ch_key, 0) or 0) < 1:
+            continue
+        name = str(dev.get("name") or "")
+        low = name.lower()
+        if low == needle:
+            match_rank = 0
+        elif needle in low:
+            match_rank = 1
+        else:
+            continue
+        h_idx = int(dev.get("hostapi", -1))
+        api_name = str(hostapis[h_idx].get("name") or "") if 0 <= h_idx < len(hostapis) else ""
+        candidates.append((match_rank, _hostapi_rank(api_name), 0 if not is_mapper_audio_device(name) else 1, idx, name))
+
+    if not candidates:
+        raise RuntimeError(f"未找到指定的{kind_label}设备：{raw}")
+    candidates.sort()
+    _, _, _, chosen_idx, chosen_name = candidates[0]
+    return chosen_idx, chosen_name
+
+
+def _select_safe_audio_devices(
+    sd_mod,
+    *,
+    input_device: Any = None,
+    output_device: Any = None,
+) -> Tuple[Optional[int], Optional[int], str, str]:
+    """Pick physical stereo speaker and physical microphone, avoiding virtual/loopback devices.
+
+    Explicit `input_device` / `output_device` (index or name substring, other than '' / 'auto')
+    override automatic selection.
+    """
+    inv = list_doppler_audio_devices(sd_mod)
+
+    in_spec = "" if input_device is None else str(input_device).strip()
+    out_spec = "" if output_device is None else str(output_device).strip()
+
+    if out_spec and out_spec.lower() != "auto":
+        out_idx, out_name = _resolve_explicit_audio_device(sd_mod, out_spec, is_input=False)
+    else:
+        auto_out = inv.get("auto_output")
+        if auto_out is not None:
+            out_idx, out_name = int(auto_out["index"]), str(auto_out["name"])
+        else:
+            out_idx, out_name = None, ""
+
+    if in_spec and in_spec.lower() != "auto":
+        in_idx, in_name = _resolve_explicit_audio_device(sd_mod, in_spec, is_input=True)
+    else:
+        auto_in = inv.get("auto_input")
+        if auto_in is not None:
+            in_idx, in_name = int(auto_in["index"]), str(auto_in["name"])
+        else:
+            in_idx, in_name = None, ""
 
     return in_idx, out_idx, in_name, out_name
+
+
+def _format_no_physical_input_error(sd_mod) -> str:
+    inv = list_doppler_audio_devices(sd_mod)
+    virt = inv.get("virtual_only_inputs") or []
+    if virt:
+        joined = "、".join(virt[:4])
+        return (
+            f"未检测到可用物理麦克风（当前系统仅发现虚拟/回环录音设备：{joined}）。"
+            "双频超声波雷达需要物理麦克风采集空气中的 18–19 kHz 回波，请插入 USB/3.5mm 物理麦克风或改用自带麦克风的电脑。"
+        )
+    return "未检测到可用物理麦克风输入设备，请先连接麦克风后重试。"
+
+
+def _wasapi_extra_settings(sd_mod, device_idx: int) -> Any:
+    """Return WasapiSettings(auto_convert=True) when opening a Windows WASAPI device."""
+    if sys.platform != "win32" or not hasattr(sd_mod, "WasapiSettings"):
+        return None
+    try:
+        dev = sd_mod.query_devices(device_idx)
+        hostapis = _query_hostapi_entries(sd_mod)
+        h_idx = int(dev.get("hostapi", -1))
+        if 0 <= h_idx < len(hostapis) and str(hostapis[h_idx].get("name") or "") == "Windows WASAPI":
+            return sd_mod.WasapiSettings(auto_convert=True)
+    except Exception:
+        pass
+    return None
 
 
 class DualFreqToneGenerator:
@@ -424,8 +710,9 @@ class DualFreqDopplerDetector:
         self.fft_size = DOPPLER_FFT_SIZE
         self.hop_size = DOPPLER_HOP_SIZE
         self.hop_s = self.hop_size / float(self.sample_rate)
-        self._window = np.hanning(self.fft_size).astype(np.float64)
+        self._window = np.blackman(self.fft_size).astype(np.float64)
         self._freqs = np.fft.rfftfreq(self.fft_size, d=1.0 / float(self.sample_rate))
+        self._full_ring_frames = max(1, self.fft_size // self.hop_size)
 
         self.freq_left = float(freq_left)
         self.freq_right = float(freq_right)
@@ -441,10 +728,10 @@ class DualFreqDopplerDetector:
         self._frames_seen = 0
 
         # Adaptive sideband baselines (relative to carrier amplitude)
-        self._base_l_up = 0.008
-        self._base_l_dn = 0.008
-        self._base_r_up = 0.008
-        self._base_r_dn = 0.008
+        self._base_l_up = 0.002
+        self._base_l_dn = 0.002
+        self._base_r_up = 0.002
+        self._base_r_dn = 0.002
         self._base_initialized = False
 
         # Smoothed telemetry metrics
@@ -477,10 +764,10 @@ class DualFreqDopplerDetector:
         self._masks: Dict[str, Dict[str, np.ndarray]] = {}
         for name, fc in (("left", self.freq_left), ("right", self.freq_right)):
             self._masks[name] = {
-                "carrier": (freqs >= fc - 32.0) & (freqs <= fc + 32.0),
-                # Guard band +-38 Hz skips Hann main lobe of the pure carrier tone
-                "up": (freqs >= fc + 42.0) & (freqs <= fc + 230.0),
-                "down": (freqs >= fc - 230.0) & (freqs <= fc - 42.0),
+                "carrier": (freqs >= fc - 28.0) & (freqs <= fc + 28.0),
+                # Guard band +-42 Hz clears Blackman-4096 main lobe (3 bins = 35.2 Hz) with <-74 dB sidelobe floor
+                "up": (freqs >= fc + 42.0) & (freqs <= fc + 240.0),
+                "down": (freqs >= fc - 240.0) & (freqs <= fc - 42.0),
                 "noise": ((freqs >= fc - 420.0) & (freqs <= fc - 260.0))
                 | ((freqs >= fc + 260.0) & (freqs <= fc + 420.0)),
             }
@@ -519,10 +806,10 @@ class DualFreqDopplerDetector:
         self._sim_time = 0.0
         self._start_time = 0.0
         self._frames_seen = 0
-        self._base_l_up = 0.008
-        self._base_l_dn = 0.008
-        self._base_r_up = 0.008
-        self._base_r_dn = 0.008
+        self._base_l_up = 0.002
+        self._base_l_dn = 0.002
+        self._base_r_up = 0.002
+        self._base_r_dn = 0.002
         self._base_initialized = False
         self._last_left = _ChannelReading()
         self._last_right = _ChannelReading()
@@ -579,23 +866,28 @@ class DualFreqDopplerDetector:
         # Broadband transient rejection: a clap/speech spike lifts OOB band equally with sidebands
         broadband_ratio = oob_level / (max(up_top, dn_top) + 1e-12)
 
-        # Update adaptive baseline when clearly quiet (or during initial warmup)
+        # Update adaptive baseline when clearly quiet (or during initial warmup once ring is full)
         in_warmup = (self._sim_time - self._start_time) < self.warmup_s
         if in_warmup or not self._base_initialized:
-            alpha = 0.25 if self._frames_seen > 1 else 1.0
-            base_up = (1.0 - alpha) * base_up + alpha * up_ratio
-            base_dn = (1.0 - alpha) * base_dn + alpha * dn_ratio
+            if self._frames_seen <= self._full_ring_frames:
+                base_up = up_ratio
+                base_dn = dn_ratio
+            else:
+                alpha = 0.25
+                base_up = (1.0 - alpha) * base_up + alpha * up_ratio
+                base_dn = (1.0 - alpha) * base_dn + alpha * dn_ratio
         else:
-            if up_ratio < max(base_up * 2.2, 0.015):
+            if up_ratio < max(base_up * 2.2, 0.006):
                 base_up = 0.96 * base_up + 0.04 * up_ratio
-            if dn_ratio < max(base_dn * 2.2, 0.015):
+            if dn_ratio < max(base_dn * 2.2, 0.006):
                 base_dn = 0.96 * base_dn + 0.04 * dn_ratio
 
-        # Sensitivity scales the required sideband excess above baseline
-        # At sensitivity=1.0, excess threshold is ~0.018 relative to carrier (or 2.4x noise floor)
-        floor_up = max(base_up * 2.35, 0.008)
-        floor_dn = max(base_dn * 2.35, 0.008)
-        norm_span = 0.045 / self.sensitivity
+        # Sensitivity scales the required sideband excess above baseline.
+        # With Blackman-4096, carrier sidelobe leakage is <-74 dB (~0.0002), allowing reliable
+        # detection of realistic -36 dB.. -24 dB air-reflected hand echoes at 20-35 cm.
+        floor_up = max(base_up * 2.4, 0.004)
+        floor_dn = max(base_dn * 2.4, 0.004)
+        norm_span = 0.030 / self.sensitivity
 
         raw_up = max(0.0, up_ratio - floor_up) / norm_span
         raw_dn = max(0.0, dn_ratio - floor_dn) / norm_span
@@ -711,16 +1003,20 @@ class DualFreqDopplerDetector:
         elapsed = now - self._burst_start_t
         quiet_for = now - self._last_active_t
 
-        # Stereo swipe detection: both channels fired with a clear temporal lag (35..520 ms)
+        # Stereo swipe detection: both channels fired with a clear temporal lag (38..520 ms)
         if self._left_burst_onset is not None and self._right_burst_onset is not None:
             onset_lag = self._right_burst_onset - self._left_burst_onset
             peak_lag = self._right_burst_peak_t - self._left_burst_peak_t
-            # Require onset lag and peak lag to agree in direction (or onset lag strongly decisive)
+            # Require onset lag and peak lag to agree in direction (or decisive onset lag once burst settles)
             if abs(onset_lag) >= 0.038 and abs(onset_lag) <= 0.52:
-                if onset_lag > 0 and peak_lag >= 0.020:
+                if onset_lag > 0 and (
+                    peak_lag >= 0.020 or (quiet_for >= 0.09 and onset_lag >= 0.08 and peak_lag >= 0.0)
+                ):
                     conf = min(1.0, 0.55 + 0.25 * min(self._left_burst_peak, self._right_burst_peak))
                     return self._emit_if_enabled(GESTURE_SWIPE_RIGHT, now, conf, lag_ms=onset_lag * 1000.0)
-                if onset_lag < 0 and peak_lag <= -0.020:
+                if onset_lag < 0 and (
+                    peak_lag <= -0.020 or (quiet_for >= 0.09 and onset_lag <= -0.08 and peak_lag <= 0.0)
+                ):
                     conf = min(1.0, 0.55 + 0.25 * min(self._left_burst_peak, self._right_burst_peak))
                     return self._emit_if_enabled(GESTURE_SWIPE_LEFT, now, conf, lag_ms=onset_lag * 1000.0)
 
@@ -737,6 +1033,11 @@ class DualFreqDopplerDetector:
                     return self._emit_if_enabled(GESTURE_PULL, now, conf, lag_ms=onset_lag * 1000.0)
                 if elapsed >= 0.30 or quiet_for >= 0.12:
                     self._clear_burst()
+                return None
+
+            # Safety expiry: never leave dual-channel burst wedged when lags disagree or exceed swipe window
+            if quiet_for >= 0.14 or elapsed >= 0.65:
+                self._clear_burst()
             return None
 
         # Single-channel burst so far: wait up to 0.46 s for the second channel to arrive (swipe),
@@ -826,6 +1127,8 @@ class DopplerRadarEngine:
         )
         self._active = False
         self._dry_run = True
+        self._active_input_device = ""
+        self._active_output_device = ""
         self._last_telemetry_wall = 0.0
         self._history: Deque[Dict[str, Any]] = collections.deque(maxlen=20)
         self._last_sweep: Optional[Dict[str, Any]] = None
@@ -849,6 +1152,8 @@ class DopplerRadarEngine:
             "amplitude": DEFAULT_AMPLITUDE,
             "sensitivity": 1.0,
             "cooldown_ms": 900,
+            "input_device": "auto",
+            "output_device": "auto",
             "actions": {k: list(v) for k, v in default_actions.items()},
         }
         if isinstance(raw, dict):
@@ -864,6 +1169,10 @@ class DopplerRadarEngine:
                 cfg["sensitivity"] = float(np.clip(float(raw["sensitivity"]), 0.5, 1.8))
             if "cooldown_ms" in raw:
                 cfg["cooldown_ms"] = int(max(300, min(5000, int(raw["cooldown_ms"]))))
+            for dev_key in ("input_device", "output_device"):
+                if dev_key in raw and raw[dev_key] is not None:
+                    val = str(raw[dev_key]).strip()[:160]
+                    cfg[dev_key] = val if val else "auto"
             acts = raw.get("actions")
             if isinstance(acts, dict):
                 for gid in DOPPLER_GESTURE_IDS:
@@ -888,10 +1197,19 @@ class DopplerRadarEngine:
                 "actions": {k: list(v) for k, v in self._config["actions"].items()},
             }
 
-    def set_runtime_state(self, active: bool, dry_run: bool = True) -> None:
+    def set_runtime_state(
+        self,
+        active: bool,
+        dry_run: bool = True,
+        *,
+        input_device: str = "",
+        output_device: str = "",
+    ) -> None:
         with self._lock:
             self._active = bool(active)
             self._dry_run = bool(dry_run)
+            self._active_input_device = str(input_device or "") if active else ""
+            self._active_output_device = str(output_device or "") if active else ""
             self._detector.reset()
 
     def set_last_sweep(self, sweep_result: Dict[str, Any]) -> None:
@@ -903,6 +1221,8 @@ class DopplerRadarEngine:
             return {
                 "active": self._active,
                 "dry_run": self._dry_run,
+                "input_device": self._active_input_device,
+                "output_device": self._active_output_device,
                 "metrics": self._detector.get_live_metrics(),
                 "history": list(self._history),
                 "last_sweep": self._last_sweep,
@@ -1103,21 +1423,38 @@ class DopplerRadarRunner:
                 "macOS 未授予麦克风权限。请前往「系统设置 → 隐私与安全性 → 麦克风」勾选当前应用/终端后重试。"
             )
 
-    def start(self, dry_run: bool = True, max_duration_s: float = 120.0) -> Dict[str, Any]:
+    def start(
+        self,
+        dry_run: bool = True,
+        max_duration_s: float = 120.0,
+        input_device: Any = None,
+        output_device: Any = None,
+    ) -> Dict[str, Any]:
         import sounddevice as sd
 
         self._preflight_mic_permission()
         self.stop()
 
         cfg = self.engine.get_config()
-        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(sd)
-        if in_idx is None:
-            raise RuntimeError("未检测到可用麦克风输入设备")
+        req_in = input_device if input_device is not None else cfg.get("input_device", "auto")
+        req_out = output_device if output_device is not None else cfg.get("output_device", "auto")
+        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(
+            sd,
+            input_device=req_in,
+            output_device=req_out,
+        )
         if out_idx is None:
-            raise RuntimeError("未检测到可用扬声器输出设备")
+            raise RuntimeError("未检测到可用物理扬声器输出设备，请检查电脑扬声器连接或手动指定输出设备。")
+        if in_idx is None:
+            raise RuntimeError(_format_no_physical_input_error(sd))
+
+        if is_virtual_audio_device(in_name) or is_loopback_input_device(in_name):
+            self.logger.warning("DopplerRadarRunner explicitly using non-physical input device: %s", in_name)
 
         out_info = sd.query_devices(out_idx)
         out_channels = 2 if int(out_info.get("max_output_channels", 1)) >= 2 else 1
+        out_extra = _wasapi_extra_settings(sd, out_idx)
+        in_extra = _wasapi_extra_settings(sd, in_idx)
 
         tone_gen = DualFreqToneGenerator(
             sample_rate=DOPPLER_SAMPLE_RATE,
@@ -1142,28 +1479,40 @@ class DopplerRadarRunner:
         out_stream = None
         in_stream = None
         try:
-            self.engine.set_runtime_state(True, dry_run=dry_run)
+            self.engine.set_runtime_state(
+                True,
+                dry_run=dry_run,
+                input_device=in_name,
+                output_device=out_name,
+            )
+            out_kwargs: Dict[str, Any] = {
+                "device": out_idx,
+                "samplerate": DOPPLER_SAMPLE_RATE,
+                "channels": out_channels,
+                "dtype": "float32",
+                "blocksize": DOPPLER_HOP_SIZE,
+                "callback": _out_cb,
+            }
+            if out_extra is not None:
+                out_kwargs["extra_settings"] = out_extra
+            in_kwargs: Dict[str, Any] = {
+                "device": in_idx,
+                "samplerate": DOPPLER_SAMPLE_RATE,
+                "channels": 1,
+                "dtype": "float32",
+                "blocksize": DOPPLER_HOP_SIZE,
+                "callback": _in_cb,
+            }
+            if in_extra is not None:
+                in_kwargs["extra_settings"] = in_extra
+
             out_stream = _open_stream_with_timeout(
-                lambda: sd.OutputStream(
-                    device=out_idx,
-                    samplerate=DOPPLER_SAMPLE_RATE,
-                    channels=out_channels,
-                    dtype="float32",
-                    blocksize=DOPPLER_HOP_SIZE,
-                    callback=_out_cb,
-                ),
+                lambda: sd.OutputStream(**out_kwargs),
                 timeout_s=4.0,
                 label="output",
             )
             in_stream = _open_stream_with_timeout(
-                lambda: sd.InputStream(
-                    device=in_idx,
-                    samplerate=DOPPLER_SAMPLE_RATE,
-                    channels=1,
-                    dtype="float32",
-                    blocksize=DOPPLER_HOP_SIZE,
-                    callback=_in_cb,
-                ),
+                lambda: sd.InputStream(**in_kwargs),
                 timeout_s=4.0,
                 label="input",
             )
@@ -1218,6 +1567,8 @@ class DopplerRadarRunner:
         freqs: Sequence[float] = SWEEP_CANDIDATE_FREQS,
         amplitude: Optional[float] = None,
         tone_duration_s: float = 0.11,
+        input_device: Any = None,
+        output_device: Any = None,
     ) -> Dict[str, Any]:
         """Run a ~2.5s L/R ultrasonic frequency sweep and recommend the best carrier pair."""
         import sounddevice as sd
@@ -1229,12 +1580,22 @@ class DopplerRadarRunner:
 
         cfg = self.engine.get_config()
         amp = float(amplitude if amplitude is not None else cfg["amplitude"])
-        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(sd)
-        if in_idx is None or out_idx is None:
-            raise RuntimeError("未检测到可用的扬声器或麦克风设备")
+        req_in = input_device if input_device is not None else cfg.get("input_device", "auto")
+        req_out = output_device if output_device is not None else cfg.get("output_device", "auto")
+        in_idx, out_idx, in_name, out_name = _select_safe_audio_devices(
+            sd,
+            input_device=req_in,
+            output_device=req_out,
+        )
+        if out_idx is None:
+            raise RuntimeError("未检测到可用物理扬声器输出设备，请检查电脑扬声器连接或手动指定输出设备。")
+        if in_idx is None:
+            raise RuntimeError(_format_no_physical_input_error(sd))
 
         out_info = sd.query_devices(out_idx)
         out_channels = 2 if int(out_info.get("max_output_channels", 1)) >= 2 else 1
+        out_extra = _wasapi_extra_settings(sd, out_idx)
+        in_extra = _wasapi_extra_settings(sd, in_idx)
 
         state = {"freq": float(freqs[0]), "ch": 0, "phase": 0.0, "muted": True}
         rec_lock = threading.Lock()
@@ -1259,27 +1620,34 @@ class DopplerRadarRunner:
         left_snr: Dict[float, float] = {}
         right_snr: Dict[float, float] = {}
         try:
+            out_kwargs: Dict[str, Any] = {
+                "device": out_idx,
+                "samplerate": DOPPLER_SAMPLE_RATE,
+                "channels": out_channels,
+                "dtype": "float32",
+                "blocksize": 1024,
+                "callback": _out_cb,
+            }
+            if out_extra is not None:
+                out_kwargs["extra_settings"] = out_extra
+            in_kwargs: Dict[str, Any] = {
+                "device": in_idx,
+                "samplerate": DOPPLER_SAMPLE_RATE,
+                "channels": 1,
+                "dtype": "float32",
+                "blocksize": 1024,
+                "callback": _in_cb,
+            }
+            if in_extra is not None:
+                in_kwargs["extra_settings"] = in_extra
+
             out_stream = _open_stream_with_timeout(
-                lambda: sd.OutputStream(
-                    device=out_idx,
-                    samplerate=DOPPLER_SAMPLE_RATE,
-                    channels=out_channels,
-                    dtype="float32",
-                    blocksize=1024,
-                    callback=_out_cb,
-                ),
+                lambda: sd.OutputStream(**out_kwargs),
                 timeout_s=4.0,
                 label="output",
             )
             in_stream = _open_stream_with_timeout(
-                lambda: sd.InputStream(
-                    device=in_idx,
-                    samplerate=DOPPLER_SAMPLE_RATE,
-                    channels=1,
-                    dtype="float32",
-                    blocksize=1024,
-                    callback=_in_cb,
-                ),
+                lambda: sd.InputStream(**in_kwargs),
                 timeout_s=4.0,
                 label="input",
             )

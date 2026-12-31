@@ -49,6 +49,7 @@ from misay.doppler_radar import (
     DOPPLER_GESTURE_META,
     DopplerRadarEngine,
     DopplerRadarRunner,
+    list_doppler_audio_devices,
 )
 from misay.input_injector import describe_button_mappings_behavior
 from misay.paths import (
@@ -228,6 +229,7 @@ class ControlPanelServer:
         self._cached_vbcable: Optional[Dict[str, Any]] = None
         self._cached_dongles: Optional[List[Dict[str, Any]]] = None
         self._cached_environment: Optional[Dict[str, Any]] = None
+        self._cached_doppler_devices: Optional[Dict[str, Any]] = None
 
         handler_cls = self._make_handler()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
@@ -449,6 +451,8 @@ class ControlPanelServer:
             self._cached_dongles = winusb_manager.list_bluetooth_usb_dongles()
         if refresh_hw or self._cached_environment is None:
             self._cached_environment = winusb_manager.inspect_system_environment()
+        if refresh_hw or self._cached_doppler_devices is None:
+            self._cached_doppler_devices = list_doppler_audio_devices()
         data = self._build_live_state()
         data["platform"] = sys.platform
         data["presets"] = get_platform_voice_presets()
@@ -456,6 +460,7 @@ class ControlPanelServer:
         data["mic_modes"] = MIC_MODES
         data["acoustic_gesture_meta"] = ACOUSTIC_GESTURE_META
         data["doppler_gesture_meta"] = DOPPLER_GESTURE_META
+        data["doppler_audio_devices"] = self._cached_doppler_devices
         data["air_mouse_meta"] = AIR_MOUSE_LAYER_META
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
         data["remote_models"] = list_builtin_remote_catalog()
@@ -640,6 +645,11 @@ class ControlPanelServer:
 
                 if path == "/api/air-mouse/targets":
                     self._send_json(200, srv.air_mouse.scan_current_targets(force=True))
+                    return
+
+                if path == "/api/doppler-radar/devices":
+                    srv._cached_doppler_devices = list_doppler_audio_devices()
+                    self._send_json(200, srv._cached_doppler_devices)
                     return
 
                 if path == "/api/diagnostics":
@@ -864,9 +874,16 @@ class ControlPanelServer:
                     active = bool(body.get("active", False))
                     dry_run = bool(body.get("dry_run", True))
                     max_dur = float(max(10.0, min(600.0, float(body.get("max_duration_s", 120.0)))))
+                    in_dev = body.get("input_device")
+                    out_dev = body.get("output_device")
                     if active:
                         try:
-                            info = srv.doppler_runner.start(dry_run=dry_run, max_duration_s=max_dur)
+                            info = srv.doppler_runner.start(
+                                dry_run=dry_run,
+                                max_duration_s=max_dur,
+                                input_device=in_dev,
+                                output_device=out_dev,
+                            )
                         except Exception as exc:
                             self._send_json(400, {"ok": False, "error": str(exc)})
                             return
@@ -880,8 +897,13 @@ class ControlPanelServer:
 
                 if path == "/api/doppler-radar/sweep":
                     apply_best = bool(body.get("apply", True))
+                    in_dev = body.get("input_device")
+                    out_dev = body.get("output_device")
                     try:
-                        res = srv.doppler_runner.run_sweep()
+                        res = srv.doppler_runner.run_sweep(
+                            input_device=in_dev,
+                            output_device=out_dev,
+                        )
                     except Exception as exc:
                         self._send_json(400, {"ok": False, "error": str(exc)})
                         return

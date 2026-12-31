@@ -230,6 +230,8 @@ DEFAULT_DOPPLER_RADAR: Dict[str, Any] = {
     "amplitude": 0.18,
     "sensitivity": 1.0,
     "cooldown_ms": 900,
+    "input_device": "auto",
+    "output_device": "auto",
     "actions": {
         "doppler_swipe_left": ["prev_track"],
         "doppler_swipe_right": ["next_track"],
@@ -248,6 +250,8 @@ def sanitize_doppler_radar(raw: Any) -> Dict[str, Any]:
         "amplitude": float(DEFAULT_DOPPLER_RADAR["amplitude"]),
         "sensitivity": float(DEFAULT_DOPPLER_RADAR["sensitivity"]),
         "cooldown_ms": int(DEFAULT_DOPPLER_RADAR["cooldown_ms"]),
+        "input_device": str(DEFAULT_DOPPLER_RADAR["input_device"]),
+        "output_device": str(DEFAULT_DOPPLER_RADAR["output_device"]),
         "actions": {k: list(v) for k, v in DEFAULT_DOPPLER_RADAR["actions"].items()},
     }
     if not isinstance(raw, dict):
@@ -269,6 +273,10 @@ def sanitize_doppler_radar(raw: Any) -> Dict[str, Any]:
         val = _clamp_optional_int(raw["cooldown_ms"], out["cooldown_ms"], 300, 5000)
         if val is not None:
             out["cooldown_ms"] = val
+    for dev_key in ("input_device", "output_device"):
+        if dev_key in raw and raw[dev_key] is not None:
+            val = str(raw[dev_key]).strip()[:160]
+            out[dev_key] = val if val else "auto"
     raw_actions = raw.get("actions")
     if isinstance(raw_actions, dict):
         for gid in DOPPLER_GESTURE_IDS:

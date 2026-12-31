@@ -339,6 +339,23 @@ def main(argv=None) -> int:
         action="store_true",
         help="With --test-doppler, execute mapped actions instead of dry-run display",
     )
+    parser.add_argument(
+        "--doppler-devices",
+        action="store_true",
+        help="List audio input/output devices for Doppler radar (highlighting physical vs virtual)",
+    )
+    parser.add_argument(
+        "--doppler-in",
+        type=str,
+        default=None,
+        help="Explicit microphone index or name substring for --doppler-sweep / --test-doppler",
+    )
+    parser.add_argument(
+        "--doppler-out",
+        type=str,
+        default=None,
+        help="Explicit speaker index or name substring for --doppler-sweep / --test-doppler",
+    )
     parser.add_argument("--install-autostart", action="store_true", help="Create Scheduled Task MisayRemoteBridge")
     parser.add_argument("--remove-autostart", action="store_true", help="Delete Scheduled Task MisayRemoteBridge")
     parser.add_argument("--autostart-status", action="store_true", help="Print autostart Scheduled Task status")
@@ -391,6 +408,7 @@ def main(argv=None) -> int:
         or (args.test_gestures is not None)
         or (args.test_doppler is not None)
         or args.doppler_sweep
+        or args.doppler_devices
         or args.diagnose
         or bool(args.diagnose_out)
         or (args.inspect_keys is not None)
@@ -464,6 +482,49 @@ def main(argv=None) -> int:
             engine.stop()
         return 0
 
+    if args.doppler_devices:
+        from misay.doppler_radar import list_doppler_audio_devices
+
+        inv = list_doppler_audio_devices()
+        print(f"音频 HostAPI: {inv.get('hostapi') or 'default'}", flush=True)
+        print("\n[扬声器 / 输出设备]", flush=True)
+        for d in inv.get("outputs", []):
+            tags = []
+            if d["is_default"]:
+                tags.append("默认")
+            if d["is_virtual"]:
+                tags.append("虚拟")
+            if inv.get("auto_output") and inv["auto_output"]["index"] == d["index"]:
+                tags.append("自动推荐")
+            tag_str = f" [{', '.join(tags)}]" if tags else ""
+            print(
+                f"  [{d['index']:2d}] {d['name']} ({d['channels']}ch @ {d['default_samplerate']}Hz){tag_str}",
+                flush=True,
+            )
+        print("\n[麦克风 / 输入设备]", flush=True)
+        for d in inv.get("inputs", []):
+            tags = []
+            if d["is_default"]:
+                tags.append("默认")
+            if d["is_virtual"]:
+                tags.append("虚拟")
+            if d["is_loopback"]:
+                tags.append("回环")
+            if inv.get("auto_input") and inv["auto_input"]["index"] == d["index"]:
+                tags.append("自动推荐")
+            tag_str = f" [{', '.join(tags)}]" if tags else ""
+            print(
+                f"  [{d['index']:2d}] {d['name']} ({d['channels']}ch @ {d['default_samplerate']}Hz){tag_str}",
+                flush=True,
+            )
+        if not inv.get("has_physical_input"):
+            print(
+                "\n[提示] 当前未检测到可用物理麦克风（上述均为虚拟/回环设备）。"
+                "请插入物理麦克风后再运行 --doppler-sweep / --test-doppler。",
+                flush=True,
+            )
+        return 0
+
     if args.doppler_sweep or args.test_doppler is not None:
         from misay.doppler_radar import DopplerRadarEngine, DopplerRadarRunner
         from misay.input_injector import InputInjector
@@ -508,7 +569,10 @@ def main(argv=None) -> int:
         try:
             if args.doppler_sweep:
                 print("正在扫描 17.6–20.4 kHz 左右声道扬声器→麦克风高频响应（约 3 秒）…", flush=True)
-                res = d_runner.run_sweep()
+                res = d_runner.run_sweep(
+                    input_device=args.doppler_in,
+                    output_device=args.doppler_out,
+                )
                 print(
                     f"输入设备: {res['input_device']}\n"
                     f"输出设备: {res['output_device']} ({res['output_channels']}ch @ {res['sample_rate']}Hz)\n",
@@ -536,9 +600,15 @@ def main(argv=None) -> int:
                 )
 
             dur_s = max(5.0, float(args.test_doppler))
-            info = d_runner.start(dry_run=not args.doppler_live, max_duration_s=dur_s)
+            info = d_runner.start(
+                dry_run=not args.doppler_live,
+                max_duration_s=dur_s,
+                input_device=args.doppler_in,
+                output_device=args.doppler_out,
+            )
             print(
                 f"双频超声波多普勒手势雷达已启动（左 {info['freq_left']:.0f} Hz / 右 {info['freq_right']:.0f} Hz，"
+                f"扬声器: {info['output_device']}，麦克风: {info['input_device']}，"
                 f"{info['output_channels']}ch @ {info['sample_rate']} Hz，持续 {dur_s:.0f}s，Ctrl+C 结束）\n"
                 "提示：手掌距屏幕/扬声器 10–35cm，试试「左→右挥」「右→左挥」「前推」「后拉」。"
                 "（家里若有猫狗请勿长时间开启）",
