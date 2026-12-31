@@ -3920,6 +3920,10 @@
       } else {
         selectTab(document.getElementById("tab-voice"), false, false);
       }
+      if (window.location.hash && /^#[a-zA-Z0-9_-]+$/.test(window.location.hash)) {
+        const targetEl = document.querySelector(window.location.hash);
+        if (targetEl) requestAnimationFrame(() => targetEl.scrollIntoView({ behavior: "instant", block: "start" }));
+      }
       connectEvents();
     } catch (err) {
       showToast(`和 Misay 后台的连接断了：${err.message}`);
