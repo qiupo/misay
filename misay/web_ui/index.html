@@ -633,6 +633,202 @@
                 </div>
               </div>
             </section>
+
+            <!-- Experimental Dual-Frequency Ultrasonic Doppler Gesture Radar -->
+            <section id="doppler-radar-card" class="gestures-workspace dp-workspace" aria-label="双频超声波多普勒手势雷达">
+              <div class="card ag-master-bar">
+                <div class="ag-master-left">
+                  <span class="ag-master-label">双频超声波多普勒手势雷达</span>
+                  <span class="badge badge-neutral">零硬件实验</span>
+                  <span id="dp-status-badge" class="badge badge-neutral">未开启</span>
+                </div>
+                <span id="dp-telemetry-line" class="muted-text ag-telemetry-text">电脑左右扬声器发射 18.2 / 19.2 kHz 超声波，麦克风捕捉手部多普勒频移</span>
+              </div>
+
+              <p class="inline-notice">手掌距屏幕/扬声器 10–35 cm 挥动效果最佳；测试时请勿开启系统「语音隔离」降噪。若家里有猫狗，请按需试玩、勿长时间常开（默认 120 秒自动关闭）。</p>
+
+              <!-- 4-Pad Doppler Gesture Indicators -->
+              <div class="ag-pills-grid" role="group" aria-label="多普勒手势实时感应区">
+                <div class="ag-pill dp-pill" data-doppler-gesture="doppler_swipe_left">
+                  <div class="ag-pad-top">
+                    <div class="ag-core" aria-hidden="true">
+                      <svg viewBox="0 0 40 40" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="29" y1="20" x2="11" y2="20"></line>
+                        <polyline points="18 13 11 20 18 27"></polyline>
+                      </svg>
+                    </div>
+                    <div class="ag-pill-copy">
+                      <strong>右→左挥手</strong>
+                      <small>右载波先于左载波偏移</small>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ag-pill dp-pill" data-doppler-gesture="doppler_swipe_right">
+                  <div class="ag-pad-top">
+                    <div class="ag-core" aria-hidden="true">
+                      <svg viewBox="0 0 40 40" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="11" y1="20" x2="29" y2="20"></line>
+                        <polyline points="22 13 29 20 22 27"></polyline>
+                      </svg>
+                    </div>
+                    <div class="ag-pill-copy">
+                      <strong>左→右挥手</strong>
+                      <small>左载波先于右载波偏移</small>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ag-pill dp-pill" data-doppler-gesture="doppler_push">
+                  <div class="ag-pad-top">
+                    <div class="ag-core" aria-hidden="true">
+                      <svg viewBox="0 0 40 40" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="20" y1="29" x2="20" y2="11"></line>
+                        <polyline points="13 18 20 11 27 18"></polyline>
+                      </svg>
+                    </div>
+                    <div class="ag-pill-copy">
+                      <strong>前推靠近</strong>
+                      <small>双声道同步正频偏 (+Δf)</small>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ag-pill dp-pill" data-doppler-gesture="doppler_pull">
+                  <div class="ag-pad-top">
+                    <div class="ag-core" aria-hidden="true">
+                      <svg viewBox="0 0 40 40" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="20" y1="11" x2="20" y2="29"></line>
+                        <polyline points="13 22 20 29 27 22"></polyline>
+                      </svg>
+                    </div>
+                    <div class="ag-pill-copy">
+                      <strong>后拉远离</strong>
+                      <small>双声道同步负频偏 (−Δf)</small>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Twin Bipolar Doppler Sideband Strip -->
+              <div class="ag-sensors-strip" aria-label="左右声道多普勒边带实时波形">
+                <div class="ag-wave-box">
+                  <div class="dp-wave-head">
+                    <span id="dp-freq-left-label" class="dp-wave-title num">左声道 · 18.2 kHz</span>
+                    <span id="dp-snr-left" class="dp-snr-pill num">SNR -- dB</span>
+                  </div>
+                  <canvas id="dp-wave-left" class="ag-wave-canvas dp-wave-canvas" width="380" height="48" aria-hidden="true"></canvas>
+                  <div class="dp-bipolar-legend">
+                    <span>↓ 远离 (−Δf)</span>
+                    <span>↑ 靠近 (+Δf)</span>
+                  </div>
+                </div>
+                <div class="ag-wave-box">
+                  <div class="dp-wave-head">
+                    <span id="dp-freq-right-label" class="dp-wave-title num">右声道 · 19.2 kHz</span>
+                    <span id="dp-snr-right" class="dp-snr-pill num">SNR -- dB</span>
+                  </div>
+                  <canvas id="dp-wave-right" class="ag-wave-canvas dp-wave-canvas" width="380" height="48" aria-hidden="true"></canvas>
+                  <div class="dp-bipolar-legend">
+                    <span>↓ 远离 (−Δf)</span>
+                    <span>↑ 靠近 (+Δf)</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Controls + Action Bindings -->
+              <div class="grid-12">
+                <div class="col-5 ag-side-stack">
+                  <div class="ag-playground">
+                    <div class="ag-playground-info">
+                      <strong>用电脑自带扬声器与麦克风立刻试玩</strong>
+                      <span id="dp-sweep-summary" class="muted-text">建议先点一次「声卡高频自检」，自动挑出当前电脑信噪比最高的一对左右载波频率。</span>
+                    </div>
+                    <div class="ag-playground-actions">
+                      <label class="switch-inline ag-dry-run-toggle">
+                        <input type="checkbox" role="switch" id="chk-dp-dry-run" checked>
+                        <span>只提示，不真的执行操作</span>
+                      </label>
+                      <div class="dp-btn-row">
+                        <button type="button" id="btn-dp-sweep" class="btn btn-secondary btn-sm">声卡高频自检</button>
+                        <button type="button" id="btn-dp-toggle" class="btn btn-primary btn-sm">启动双频雷达</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="card">
+                    <div class="card-head">
+                      <div class="card-title-group">
+                        <h2 class="card-title">雷达参数调节</h2>
+                      </div>
+                    </div>
+                    <div class="fader-stack">
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-dp-sens" class="control-label">多普勒灵敏度</label>
+                          <span class="range-ends">防误触 ←→ 更灵敏</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-dp-sens" min="0.5" max="1.8" step="0.1" value="1.0" data-default="1.0">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="dp-sens-val" class="value-cap num">1.0x</span>
+                        </div>
+                      </div>
+
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-dp-cooldown" class="control-label">手势防连触间隔</label>
+                          <span class="range-ends">避免收手二次触发</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-dp-cooldown" min="300" max="3000" step="100" value="900" data-default="900">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="dp-cooldown-val" class="value-cap num">0.9 秒</span>
+                        </div>
+                      </div>
+
+                      <div class="control-group">
+                        <div class="control-label-row">
+                          <label for="slider-dp-amp" class="control-label">超声波发射强度</label>
+                          <span class="range-ends">更轻柔 ←→ 更远距离</span>
+                        </div>
+                        <div class="fader">
+                          <div class="fader-track-wrap">
+                            <input type="range" id="slider-dp-amp" min="0.06" max="0.40" step="0.02" value="0.18" data-default="0.18">
+                            <div class="fader-ticks" aria-hidden="true"></div>
+                          </div>
+                          <span id="dp-amp-val" class="value-cap num">18%</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card col-7">
+                  <div class="card-head">
+                    <div class="card-title-group">
+                      <h2 class="card-title">隔空手势执行动作</h2>
+                    </div>
+                    <span class="muted-text">点击演练可立即预览</span>
+                  </div>
+                  <table class="card-table ag-actions-table">
+                    <thead class="visually-hidden">
+                      <tr>
+                        <th scope="col">手势</th>
+                        <th scope="col">当前操作</th>
+                        <th scope="col">选择操作</th>
+                        <th scope="col">演练</th>
+                      </tr>
+                    </thead>
+                    <tbody id="dp-actions-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
           </div>
         </section>
 

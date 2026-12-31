@@ -221,6 +221,64 @@ def sanitize_acoustic_gestures(raw: Any) -> Dict[str, Any]:
     return out
 
 
+DOPPLER_GESTURE_IDS = ("doppler_swipe_left", "doppler_swipe_right", "doppler_push", "doppler_pull")
+
+DEFAULT_DOPPLER_RADAR: Dict[str, Any] = {
+    "enabled": False,
+    "freq_left": 18200.0,
+    "freq_right": 19200.0,
+    "amplitude": 0.18,
+    "sensitivity": 1.0,
+    "cooldown_ms": 900,
+    "actions": {
+        "doppler_swipe_left": ["prev_track"],
+        "doppler_swipe_right": ["next_track"],
+        "doppler_push": ["play_pause"],
+        "doppler_pull": ["vol_mute"],
+    },
+}
+
+
+def sanitize_doppler_radar(raw: Any) -> Dict[str, Any]:
+    """Validate and normalize dual-frequency ultrasonic Doppler radar config."""
+    out: Dict[str, Any] = {
+        "enabled": bool(DEFAULT_DOPPLER_RADAR["enabled"]),
+        "freq_left": float(DEFAULT_DOPPLER_RADAR["freq_left"]),
+        "freq_right": float(DEFAULT_DOPPLER_RADAR["freq_right"]),
+        "amplitude": float(DEFAULT_DOPPLER_RADAR["amplitude"]),
+        "sensitivity": float(DEFAULT_DOPPLER_RADAR["sensitivity"]),
+        "cooldown_ms": int(DEFAULT_DOPPLER_RADAR["cooldown_ms"]),
+        "actions": {k: list(v) for k, v in DEFAULT_DOPPLER_RADAR["actions"].items()},
+    }
+    if not isinstance(raw, dict):
+        return out
+    if "enabled" in raw:
+        out["enabled"] = bool(raw["enabled"])
+    if "freq_left" in raw:
+        out["freq_left"] = round(_clamp_float(raw["freq_left"], out["freq_left"], 17200.0, 20800.0), 1)
+    if "freq_right" in raw:
+        out["freq_right"] = round(_clamp_float(raw["freq_right"], out["freq_right"], 17200.0, 20800.0), 1)
+    if abs(out["freq_right"] - out["freq_left"]) < 700.0:
+        out["freq_left"] = 18200.0
+        out["freq_right"] = 19200.0
+    if "amplitude" in raw:
+        out["amplitude"] = round(_clamp_float(raw["amplitude"], out["amplitude"], 0.05, 0.45), 2)
+    if "sensitivity" in raw:
+        out["sensitivity"] = round(_clamp_float(raw["sensitivity"], out["sensitivity"], 0.5, 1.8), 2)
+    if "cooldown_ms" in raw:
+        val = _clamp_optional_int(raw["cooldown_ms"], out["cooldown_ms"], 300, 5000)
+        if val is not None:
+            out["cooldown_ms"] = val
+    raw_actions = raw.get("actions")
+    if isinstance(raw_actions, dict):
+        for gid in DOPPLER_GESTURE_IDS:
+            if gid in raw_actions and isinstance(raw_actions[gid], list):
+                out["actions"][gid] = [
+                    str(item).strip().lower() for item in raw_actions[gid] if str(item).strip()
+                ]
+    return out
+
+
 VALID_PREFERRED_REMOTE_MODELS = ("auto", "xiaomi_4s", "xiaomi_2", "xiaomi_2_pro")
 
 AIR_MOUSE_LAYERS = ("semantic", "quad", "glide")
@@ -283,6 +341,9 @@ class MisayConfig:
     focus_rules: List[Dict[str, Any]] = field(default_factory=list)
     acoustic_gestures: Dict[str, Any] = field(
         default_factory=lambda: sanitize_acoustic_gestures(DEFAULT_ACOUSTIC_GESTURES)
+    )
+    doppler_radar: Dict[str, Any] = field(
+        default_factory=lambda: sanitize_doppler_radar(DEFAULT_DOPPLER_RADAR)
     )
     air_mouse: Dict[str, Any] = field(
         default_factory=lambda: sanitize_air_mouse(DEFAULT_AIR_MOUSE)
@@ -453,6 +514,9 @@ def load_config(path: Optional[Path] = None) -> MisayConfig:
 
     if "acoustic_gestures" in raw:
         cfg.acoustic_gestures = sanitize_acoustic_gestures(raw["acoustic_gestures"])
+
+    if "doppler_radar" in raw:
+        cfg.doppler_radar = sanitize_doppler_radar(raw["doppler_radar"])
 
     if "air_mouse" in raw:
         cfg.air_mouse = sanitize_air_mouse(raw["air_mouse"])

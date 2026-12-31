@@ -293,6 +293,13 @@
     quad_tap: { label: "轻敲四下", desc: "轻敲外壳 4 下", glyph: "4敲" },
     blow: { label: "吹一口气", desc: "对着顶部小孔轻吹", glyph: "吹" },
   };
+  const DP_GESTURE_ORDER = ["doppler_swipe_left", "doppler_swipe_right", "doppler_push", "doppler_pull"];
+  const DP_PLAIN_META = {
+    doppler_swipe_left: { label: "右→左挥手", desc: "右载波先于左载波偏移", glyph: "←" },
+    doppler_swipe_right: { label: "左→右挥手", desc: "左载波先于右载波偏移", glyph: "→" },
+    doppler_push: { label: "前推靠近", desc: "双声道正频偏 (+Δf)", glyph: "推" },
+    doppler_pull: { label: "后拉远离", desc: "双声道负频偏 (−Δf)", glyph: "拉" },
+  };
 
   const AVATAR_COLORS = ["#5C6B73", "#4A7C59", "#7F6A93", "#B07156", "#3E6B89", "#8A6F4E"];
 
@@ -438,8 +445,11 @@
   let stepDoneSnapshot = { 1: false, 2: false, 3: false };
   let lastFocusRulesJson = "";
   let lastAcousticCfgJson = "";
+  let lastDopplerCfgJson = "";
+  let dopplerSweeping = false;
   let windowsLoadedOnce = false;
   const agFlashTimers = {};
+  const dpFlashTimers = {};
 
   // Live telemetry ring buffers for Canvas visualizers
   let currentVuLevel = 0;
@@ -452,8 +462,16 @@
   const AG_WAVE_LEN = 64;
   const agTapBuf = new Float32Array(AG_WAVE_LEN);
   const agBlowBuf = new Float32Array(AG_WAVE_LEN);
+  const dpLeftUpBuf = new Float32Array(AG_WAVE_LEN);
+  const dpLeftDnBuf = new Float32Array(AG_WAVE_LEN);
+  const dpRightUpBuf = new Float32Array(AG_WAVE_LEN);
+  const dpRightDnBuf = new Float32Array(AG_WAVE_LEN);
   let lastTapLevel = 0;
   let lastBlowLevel = 0;
+  let lastDpLeftUp = 0;
+  let lastDpLeftDn = 0;
+  let lastDpRightUp = 0;
+  let lastDpRightDn = 0;
   let lastRafDraw = 0;
 
   async function api(path, opts = {}) {
@@ -747,11 +765,49 @@
     }
   }
 
+  function renderDopplerWave(canvasId, upBuf, dnBuf, signalColor, mutedColor, borderColor) {
+    const canvas = document.getElementById(canvasId);
+    const info = resizeCanvasHiDpi(canvas);
+    if (!info) return;
+    const { ctx, w, h } = info;
+    ctx.clearRect(0, 0, w, h);
+
+    const midY = Math.round(h / 2) + 0.5;
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(w, midY);
+    ctx.stroke();
+
+    const step = w / upBuf.length;
+    const bw = Math.max(2, step - 1.5);
+    const halfH = Math.max(4, h / 2 - 3);
+    for (let i = 0; i < upBuf.length; i++) {
+      const up = Math.max(0, Math.min(1, upBuf[i]));
+      const dn = Math.max(0, Math.min(1, dnBuf[i]));
+      if (up > 0.02) {
+        const bh = Math.max(2, up * halfH);
+        ctx.fillStyle = signalColor;
+        ctx.globalAlpha = up >= 0.30 ? 0.95 : 0.45;
+        ctx.fillRect(i * step, midY - bh, bw, bh);
+      }
+      if (dn > 0.02) {
+        const bh = Math.max(2, dn * halfH);
+        ctx.fillStyle = mutedColor;
+        ctx.globalAlpha = dn >= 0.30 ? 0.90 : 0.40;
+        ctx.fillRect(i * step, midY + 1, bw, bh);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   function startMeterLoop() {
     function tick(now) {
       requestAnimationFrame(tick);
       if (document.hidden) return;
-      const minGap = reducedMotion() ? 66 : (currentVuLevel < 0.006 && lastTapLevel < 0.01 && lastBlowLevel < 0.01 && testToneStartMs === 0 ? 55 : 22);
+      const dpQuiet = lastDpLeftUp < 0.01 && lastDpLeftDn < 0.01 && lastDpRightUp < 0.01 && lastDpRightDn < 0.01;
+      const minGap = reducedMotion() ? 66 : (currentVuLevel < 0.006 && lastTapLevel < 0.01 && lastBlowLevel < 0.01 && dpQuiet && testToneStartMs === 0 ? 55 : 22);
       if (now - lastRafDraw < minGap) return;
       lastRafDraw = now;
 
@@ -764,6 +820,18 @@
       agBlowBuf.copyWithin(0, 1);
       agBlowBuf[AG_WAVE_LEN - 1] = lastBlowLevel;
       lastBlowLevel *= 0.90;
+      dpLeftUpBuf.copyWithin(0, 1);
+      dpLeftUpBuf[AG_WAVE_LEN - 1] = lastDpLeftUp;
+      lastDpLeftUp *= 0.84;
+      dpLeftDnBuf.copyWithin(0, 1);
+      dpLeftDnBuf[AG_WAVE_LEN - 1] = lastDpLeftDn;
+      lastDpLeftDn *= 0.84;
+      dpRightUpBuf.copyWithin(0, 1);
+      dpRightUpBuf[AG_WAVE_LEN - 1] = lastDpRightUp;
+      lastDpRightUp *= 0.84;
+      dpRightDnBuf.copyWithin(0, 1);
+      dpRightDnBuf[AG_WAVE_LEN - 1] = lastDpRightDn;
+      lastDpRightDn *= 0.84;
 
       const signalColor = readCssVar("--signal", "#FF6A13");
       const mutedColor = readCssVar("--text-3", "#6B675E");
@@ -775,6 +843,8 @@
       } else if (activeRoute === "gestures") {
         renderGestureWave("ag-wave-tap", agTapBuf, "bars", signalColor, mutedColor);
         renderGestureWave("ag-wave-blow", agBlowBuf, "area", signalColor, mutedColor);
+        renderDopplerWave("dp-wave-left", dpLeftUpBuf, dpLeftDnBuf, signalColor, "#3B82F6", borderColor);
+        renderDopplerWave("dp-wave-right", dpRightUpBuf, dpRightDnBuf, signalColor, "#3B82F6", borderColor);
       }
 
       if (testToneStartMs > 0 && now - testToneStartMs >= 1000) {
@@ -1209,6 +1279,220 @@
             body: JSON.stringify({ gesture: gid, dry_run: dryRun }),
           });
           if (r.event) flashAcousticGesture(r.event);
+          showToast(dryRun ? `已演练「${meta.label}」` : `已触发「${meta.label}」`);
+        } catch (err) {
+          showToast(`演练失败：${err.message}`);
+        }
+      });
+      tdTest.appendChild(testBtn);
+
+      tr.append(tdName, tdKeys, tdSel, tdTest);
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ── Dual-Frequency Ultrasonic Doppler Radar ──
+  function flashDopplerGesture(ev) {
+    if (!ev || !ev.gesture) return;
+    const g = ev.gesture;
+    const pill = document.querySelector(`.dp-pill[data-doppler-gesture="${esc(g)}"]`);
+    if (pill) {
+      pill.classList.remove("is-triggered");
+      void pill.offsetWidth;
+      pill.classList.add("is-triggered");
+      if (dpFlashTimers[g]) clearTimeout(dpFlashTimers[g]);
+      dpFlashTimers[g] = setTimeout(() => {
+        pill.classList.remove("is-triggered");
+        delete dpFlashTimers[g];
+      }, 920);
+    }
+    if (ev.left_up) lastDpLeftUp = Math.max(lastDpLeftUp, Number(ev.left_up));
+    if (ev.left_down) lastDpLeftDn = Math.max(lastDpLeftDn, Number(ev.left_down));
+    if (ev.right_up) lastDpRightUp = Math.max(lastDpRightUp, Number(ev.right_up));
+    if (ev.right_down) lastDpRightDn = Math.max(lastDpRightDn, Number(ev.right_down));
+
+    const line = document.getElementById("dp-telemetry-line");
+    if (line) {
+      const label = DP_PLAIN_META[g]?.label || ev.label || g;
+      const lag = ev.lag_ms != null ? `（时差 ${Math.round(Number(ev.lag_ms))} ms）` : "";
+      const modeTag = ev.simulated ? "已演练" : (ev.dry_run ? "已识别（仅提示）" : "已识别并执行");
+      line.textContent = `${modeTag}「${label}」${lag}`;
+    }
+  }
+
+  async function saveDopplerRadar(patch, toastMsg = "") {
+    const cur = appState?.config?.doppler_radar || {};
+    const next = {
+      ...cur,
+      ...patch,
+      actions: {
+        ...(cur.actions || {}),
+        ...(patch.actions || {}),
+      },
+    };
+    const res = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ doppler_radar: next }),
+    });
+    if (appState && res.state?.config?.doppler_radar) {
+      appState.config.doppler_radar = res.state.config.doppler_radar;
+    } else if (appState) {
+      appState.config.doppler_radar = next;
+    }
+    if (appState && res.state?.doppler_radar_state) {
+      appState.doppler_radar_state = res.state.doppler_radar_state;
+    }
+    renderDopplerRadar(true);
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function renderDopplerRadar(force = false) {
+    if (!appState) return;
+    const card = document.getElementById("doppler-radar-card");
+    if (!card) return;
+    const cfg = appState.config.doppler_radar || {
+      freq_left: 18200,
+      freq_right: 19200,
+      amplitude: 0.18,
+      sensitivity: 1.0,
+      cooldown_ms: 900,
+      actions: {
+        doppler_swipe_left: ["prev_track"],
+        doppler_swipe_right: ["next_track"],
+        doppler_push: ["play_pause"],
+        doppler_pull: ["vol_mute"],
+      },
+    };
+    const st = appState.doppler_radar_state || {};
+    const active = Boolean(st.active);
+    const metrics = st.metrics || {};
+
+    const badge = document.getElementById("dp-status-badge");
+    if (badge) {
+      if (dopplerSweeping) {
+        badge.className = "badge badge-warn";
+        badge.textContent = "高频自检中";
+      } else if (active && metrics.calibrating) {
+        badge.className = "badge badge-warn";
+        badge.textContent = "基线校准中";
+      } else if (active) {
+        badge.className = "badge badge-accent";
+        badge.textContent = st.dry_run ? "雷达试玩中" : "雷达联动中";
+      } else {
+        badge.className = "badge badge-neutral";
+        badge.textContent = "未开启";
+      }
+    }
+
+    const flKhz = (Number(cfg.freq_left || 18200) / 1000).toFixed(1);
+    const frKhz = (Number(cfg.freq_right || 19200) / 1000).toFixed(1);
+    const flEl = document.getElementById("dp-freq-left-label");
+    const frEl = document.getElementById("dp-freq-right-label");
+    if (flEl) flEl.textContent = `左声道 · ${flKhz} kHz`;
+    if (frEl) frEl.textContent = `右声道 · ${frKhz} kHz`;
+
+    const sens = Number(cfg.sensitivity ?? 1.0);
+    const sensEl = document.getElementById("slider-dp-sens");
+    const sensVal = document.getElementById("dp-sens-val");
+    if (sensEl) { sensEl.value = String(sens); syncSliderPct(sensEl); }
+    if (sensVal) sensVal.textContent = `${sens.toFixed(1)}x`;
+
+    const cd = Number(cfg.cooldown_ms ?? 900);
+    const cdEl = document.getElementById("slider-dp-cooldown");
+    const cdVal = document.getElementById("dp-cooldown-val");
+    if (cdEl) { cdEl.value = String(cd); syncSliderPct(cdEl); }
+    if (cdVal) cdVal.textContent = `${(cd / 1000).toFixed(1)} 秒`;
+
+    const amp = Number(cfg.amplitude ?? 0.18);
+    const ampEl = document.getElementById("slider-dp-amp");
+    const ampVal = document.getElementById("dp-amp-val");
+    if (ampEl) { ampEl.value = String(amp); syncSliderPct(ampEl); }
+    if (ampVal) ampVal.textContent = `${Math.round(amp * 100)}%`;
+
+    const toggleBtn = document.getElementById("btn-dp-toggle");
+    if (toggleBtn) {
+      toggleBtn.textContent = active ? "停止雷达" : "启动双频雷达";
+      toggleBtn.className = active ? "btn btn-danger-outline btn-sm" : "btn btn-primary btn-sm";
+      toggleBtn.disabled = dopplerSweeping;
+    }
+    const sweepBtn = document.getElementById("btn-dp-sweep");
+    if (sweepBtn) {
+      sweepBtn.disabled = dopplerSweeping;
+      sweepBtn.textContent = dopplerSweeping ? "正在扫频…" : "声卡高频自检";
+    }
+
+    const sweepSum = document.getElementById("dp-sweep-summary");
+    if (sweepSum && st.last_sweep) {
+      const sw = st.last_sweep;
+      const rl = Number(sw.recommended_freq_left || 18200);
+      const rr = Number(sw.recommended_freq_right || 19200);
+      const lDb = sw.left_snr_db?.[String(Math.round(rl))] ?? "--";
+      const rDb = sw.right_snr_db?.[String(Math.round(rr))] ?? "--";
+      sweepSum.textContent = sw.stereo_ready
+        ? `自检通过：推荐左 ${(rl / 1000).toFixed(1)} kHz (${lDb} dB) / 右 ${(rr / 1000).toFixed(1)} kHz (${rDb} dB)`
+        : `自检完成：左 ${(rl / 1000).toFixed(1)} kHz (${lDb} dB) / 右 ${(rr / 1000).toFixed(1)} kHz (${rDb} dB)，建议提高音量或检查系统降噪`;
+    }
+
+    const tbody = document.getElementById("dp-actions-tbody");
+    if (!tbody) return;
+    const snapJson = JSON.stringify({ actions: cfg.actions || {}, plat: appState.platform || "" });
+    if (!force && snapJson === lastDopplerCfgJson) return;
+    lastDopplerCfgJson = snapJson;
+
+    tbody.replaceChildren();
+    const options = getActionOptions();
+    DP_GESTURE_ORDER.forEach((gid) => {
+      const meta = DP_PLAIN_META[gid] || { label: gid, glyph: "波" };
+      const keys = (cfg.actions && Array.isArray(cfg.actions[gid])) ? cfg.actions[gid] : [];
+      const tr = document.createElement("tr");
+
+      const tdName = document.createElement("td");
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "ag-row-title";
+      const icon = document.createElement("span");
+      icon.className = "ag-row-icon";
+      icon.textContent = meta.glyph;
+      const strong = document.createElement("strong");
+      strong.textContent = meta.label;
+      titleWrap.append(icon, strong);
+      tdName.appendChild(titleWrap);
+
+      const tdKeys = document.createElement("td");
+      const kg = document.createElement("span");
+      kg.className = "kbd-group";
+      renderKbdGroup(kg, keys);
+      tdKeys.appendChild(kg);
+
+      const tdSel = document.createElement("td");
+      const sel = document.createElement("select");
+      sel.className = "select-input";
+      sel.setAttribute("aria-label", `${meta.label} 执行动作`);
+      populateGroupedSelect(sel, options, keys);
+      sel.addEventListener("change", async () => {
+        const opt = options[Number(sel.value)];
+        if (!opt || opt.keys === null) return;
+        try {
+          await saveDopplerRadar({ actions: { [gid]: opt.keys } }, `已更新「${meta.label}」动作`);
+        } catch (err) {
+          showToast(`保存失败：${err.message}`);
+          renderDopplerRadar(true);
+        }
+      });
+      tdSel.appendChild(sel);
+
+      const tdTest = document.createElement("td");
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "btn btn-secondary btn-sm";
+      testBtn.textContent = "演练";
+      testBtn.addEventListener("click", async () => {
+        try {
+          const dryRun = Boolean(document.getElementById("chk-dp-dry-run")?.checked);
+          const r = await api("/api/doppler-radar/simulate", {
+            method: "POST",
+            body: JSON.stringify({ gesture: gid, dry_run: dryRun }),
+          });
+          if (r.event) flashDopplerGesture(r.event);
           showToast(dryRun ? `已演练「${meta.label}」` : `已触发「${meta.label}」`);
         } catch (err) {
           showToast(`演练失败：${err.message}`);
@@ -2382,6 +2666,7 @@
 
     renderMicModes();
     renderAcousticGestures();
+    renderDopplerRadar();
     renderAirMouse();
     renderPresets();
     if (!recordingTarget) renderMappings();
@@ -3007,6 +3292,88 @@
     }
   });
 
+  document.getElementById("slider-dp-sens")?.addEventListener("input", (e) => {
+    const el = document.getElementById("dp-sens-val");
+    if (el) el.textContent = `${Number(e.target.value).toFixed(1)}x`;
+  });
+  document.getElementById("slider-dp-sens")?.addEventListener("change", async (e) => {
+    try {
+      await saveDopplerRadar({ sensitivity: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存雷达灵敏度失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("slider-dp-cooldown")?.addEventListener("input", (e) => {
+    const el = document.getElementById("dp-cooldown-val");
+    if (el) el.textContent = `${(Number(e.target.value) / 1000).toFixed(1)} 秒`;
+  });
+  document.getElementById("slider-dp-cooldown")?.addEventListener("change", async (e) => {
+    try {
+      await saveDopplerRadar({ cooldown_ms: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存防连触间隔失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("slider-dp-amp")?.addEventListener("input", (e) => {
+    const el = document.getElementById("dp-amp-val");
+    if (el) el.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
+  document.getElementById("slider-dp-amp")?.addEventListener("change", async (e) => {
+    try {
+      await saveDopplerRadar({ amplitude: Number(e.target.value) });
+    } catch (err) {
+      showToast(`保存发射强度失败：${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-dp-sweep")?.addEventListener("click", async () => {
+    if (dopplerSweeping) return;
+    dopplerSweeping = true;
+    renderDopplerRadar(true);
+    try {
+      const r = await api("/api/doppler-radar/sweep", {
+        method: "POST",
+        body: JSON.stringify({ apply: true }),
+      });
+      if (appState && r.state?.config?.doppler_radar) {
+        appState.config.doppler_radar = r.state.config.doppler_radar;
+      }
+      if (appState && r.state?.doppler_radar_state) {
+        appState.doppler_radar_state = r.state.doppler_radar_state;
+      }
+      showToast(r.sweep?.stereo_ready ? "声卡高频自检通过，已自动应用最佳双频载波" : "扫频完成，请查看信噪比提示");
+    } catch (err) {
+      showToast(`高频自检失败：${err.message}`);
+    } finally {
+      dopplerSweeping = false;
+      renderDopplerRadar(true);
+    }
+  });
+
+  document.getElementById("btn-dp-toggle")?.addEventListener("click", async () => {
+    const activeNow = Boolean(appState?.doppler_radar_state?.active);
+    const dryRun = Boolean(document.getElementById("chk-dp-dry-run")?.checked);
+    try {
+      const r = await api("/api/doppler-radar/control", {
+        method: "POST",
+        body: JSON.stringify({ active: !activeNow, dry_run: dryRun, max_duration_s: 120 }),
+      });
+      if (appState) {
+        appState.doppler_radar_state = {
+          ...(appState.doppler_radar_state || {}),
+          active: Boolean(r.active),
+          dry_run: Boolean(dryRun),
+        };
+      }
+      renderDopplerRadar(true);
+      showToast(r.active ? "双频超声波雷达已启动，请在屏幕前 10–35cm 挥手试试" : "双频超声波雷达已停止");
+    } catch (err) {
+      showToast(`启动雷达失败：${err.message}`);
+    }
+  });
+
   document.getElementById("cv-record-btn")?.addEventListener("click", () => {
     if (recordingTarget?.type === "custom_voice") stopRecording(true);
     else startRecording({ type: "custom_voice" });
@@ -3346,6 +3713,42 @@
             line.textContent = m.source === "local_mic"
               ? "电脑麦克风实时感应中 · 轻敲桌子 2～4 下或吹气试试"
               : "遥控器实时感应中 · 轻敲外壳 2～4 下或吹气试试";
+          }
+        }
+      } catch {}
+    });
+    es.addEventListener("doppler_gesture", (e) => {
+      try {
+        flashDopplerGesture(JSON.parse(e.data));
+      } catch {}
+    });
+    es.addEventListener("doppler_telemetry", (e) => {
+      try {
+        const m = JSON.parse(e.data);
+        lastDpLeftUp = Math.max(lastDpLeftUp, Math.min(1, Number(m.left_up || 0)));
+        lastDpLeftDn = Math.max(lastDpLeftDn, Math.min(1, Number(m.left_down || 0)));
+        lastDpRightUp = Math.max(lastDpRightUp, Math.min(1, Number(m.right_up || 0)));
+        lastDpRightDn = Math.max(lastDpRightDn, Math.min(1, Number(m.right_down || 0)));
+        const lSnr = Number(m.left_snr_db ?? 0);
+        const rSnr = Number(m.right_snr_db ?? 0);
+        const lEl = document.getElementById("dp-snr-left");
+        const rEl = document.getElementById("dp-snr-right");
+        if (lEl) {
+          lEl.textContent = `SNR ${lSnr.toFixed(1)} dB`;
+          lEl.classList.toggle("is-good", lSnr >= 16);
+        }
+        if (rEl) {
+          rEl.textContent = `SNR ${rSnr.toFixed(1)} dB`;
+          rEl.classList.toggle("is-good", rSnr >= 16);
+        }
+        const line = document.getElementById("dp-telemetry-line");
+        if (line && !Object.keys(dpFlashTimers).length) {
+          if (m.calibrating) {
+            line.textContent = "正在校准环境底噪基线（请保持 0.5 秒静止）…";
+          } else if (m.stereo_ok) {
+            line.textContent = "双频载波锁定 · 请在屏幕前 10–35cm 左右挥手或前推后拉";
+          } else {
+            line.textContent = "超声波载波较弱 · 请适当调高电脑扬声器音量或点击「声卡高频自检」";
           }
         }
       } catch {}

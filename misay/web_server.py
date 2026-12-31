@@ -40,8 +40,15 @@ from misay.config import (
     get_platform_voice_presets,
     sanitize_acoustic_gestures,
     sanitize_air_mouse,
+    sanitize_doppler_radar,
     sanitize_focus_rules,
     save_config,
+)
+from misay.doppler_radar import (
+    DOPPLER_GESTURE_IDS,
+    DOPPLER_GESTURE_META,
+    DopplerRadarEngine,
+    DopplerRadarRunner,
 )
 from misay.input_injector import describe_button_mappings_behavior
 from misay.paths import (
@@ -177,6 +184,18 @@ class ControlPanelServer:
             logger=self.logger,
             on_stopped=self.broadcast_state,
         )
+        self.doppler_engine = DopplerRadarEngine(
+            config=getattr(config, "doppler_radar", None),
+            input_injector=input_injector,
+            on_event=lambda ev: self.broadcast("doppler_gesture", ev),
+            on_telemetry=self._broadcast_doppler_telemetry,
+            logger=self.logger,
+        )
+        self.doppler_runner = DopplerRadarRunner(
+            self.doppler_engine,
+            logger=self.logger,
+            on_stopped=self.broadcast_state,
+        )
         self._owns_air_mouse = air_mouse is None
         if air_mouse is not None:
             self.air_mouse: SemanticAirMouseController = air_mouse
@@ -228,6 +247,8 @@ class ControlPanelServer:
     def stop(self) -> None:
         self._stop_evt.set()
         self.local_mic_tester.stop()
+        self.doppler_runner.stop()
+        self.doppler_engine.stop()
         if self._owns_air_mouse:
             self.air_mouse.stop()
         if self._owns_acoustic_engine:
@@ -290,6 +311,12 @@ class ControlPanelServer:
             has_clients = bool(self._sse_clients)
         if has_clients:
             self.broadcast("acoustic_telemetry", metrics)
+
+    def _broadcast_doppler_telemetry(self, metrics: Dict[str, Any]) -> None:
+        with self._sse_lock:
+            has_clients = bool(self._sse_clients)
+        if has_clients:
+            self.broadcast("doppler_telemetry", metrics)
 
     def _vu_loop(self) -> None:
         last_sent = -1.0
@@ -363,12 +390,14 @@ class ControlPanelServer:
                 "auto_focus_after_switch": self.config.auto_focus_after_switch,
                 "focus_rules": self.config.focus_rules,
                 "acoustic_gestures": self.config.acoustic_gestures,
+                "doppler_radar": getattr(self.config, "doppler_radar", {}),
                 "air_mouse": getattr(self.config, "air_mouse", {}),
                 "log_raw_keys": self.config.log_raw_keys,
                 "setup_completed": self.config.setup_completed,
                 "button_mappings": self.config.button_mappings,
             },
             "acoustic_gesture_state": self.acoustic_engine.get_state_snapshot(),
+            "doppler_radar_state": self.doppler_engine.get_state_snapshot(),
             "air_mouse_state": self.air_mouse.get_state_snapshot(),
             "button_hold_behaviors": describe_button_mappings_behavior(self.config.button_mappings),
             "active_preset": self.config.get_active_voice_preset(),
@@ -426,6 +455,7 @@ class ControlPanelServer:
         data["repo_url"] = REPO_URL
         data["mic_modes"] = MIC_MODES
         data["acoustic_gesture_meta"] = ACOUSTIC_GESTURE_META
+        data["doppler_gesture_meta"] = DOPPLER_GESTURE_META
         data["air_mouse_meta"] = AIR_MOUSE_LAYER_META
         data["default_mappings"] = DEFAULT_BUTTON_MAPPINGS
         data["remote_models"] = list_builtin_remote_catalog()
@@ -764,6 +794,21 @@ class ControlPanelServer:
                         srv.config.acoustic_gestures = sanitize_acoustic_gestures(merged)
                         srv.acoustic_engine.configure(srv.config.acoustic_gestures)
                         acoustic_changed = True
+                    if "doppler_radar" in body:
+                        merged_dp = {
+                            **getattr(srv.config, "doppler_radar", {}),
+                            **(body["doppler_radar"] if isinstance(body["doppler_radar"], dict) else {}),
+                        }
+                        if isinstance(body["doppler_radar"], dict) and isinstance(
+                            body["doppler_radar"].get("actions"), dict
+                        ):
+                            merged_dp["actions"] = {
+                                **(getattr(srv.config, "doppler_radar", {}).get("actions") or {}),
+                                **body["doppler_radar"]["actions"],
+                            }
+                        srv.config.doppler_radar = sanitize_doppler_radar(merged_dp)
+                        srv.doppler_engine.configure(srv.config.doppler_radar)
+                        srv.doppler_runner.sync_tone_params()
                     if "air_mouse" in body:
                         merged_am = {
                             **getattr(srv.config, "air_mouse", {}),
@@ -813,6 +858,55 @@ class ControlPanelServer:
                         srv.local_mic_tester.stop()
                         srv.broadcast_state()
                         self._send_json(200, {"ok": True, "active": False})
+                    return
+
+                if path == "/api/doppler-radar/control":
+                    active = bool(body.get("active", False))
+                    dry_run = bool(body.get("dry_run", True))
+                    max_dur = float(max(10.0, min(600.0, float(body.get("max_duration_s", 120.0)))))
+                    if active:
+                        try:
+                            info = srv.doppler_runner.start(dry_run=dry_run, max_duration_s=max_dur)
+                        except Exception as exc:
+                            self._send_json(400, {"ok": False, "error": str(exc)})
+                            return
+                        srv.broadcast_state()
+                        self._send_json(200, {"ok": True, **info})
+                    else:
+                        srv.doppler_runner.stop()
+                        srv.broadcast_state()
+                        self._send_json(200, {"ok": True, "active": False})
+                    return
+
+                if path == "/api/doppler-radar/sweep":
+                    apply_best = bool(body.get("apply", True))
+                    try:
+                        res = srv.doppler_runner.run_sweep()
+                    except Exception as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
+                    if apply_best and res.get("recommended_freq_left") and res.get("recommended_freq_right"):
+                        merged_dp = {
+                            **getattr(srv.config, "doppler_radar", {}),
+                            "freq_left": res["recommended_freq_left"],
+                            "freq_right": res["recommended_freq_right"],
+                        }
+                        srv.config.doppler_radar = sanitize_doppler_radar(merged_dp)
+                        srv.doppler_engine.configure(srv.config.doppler_radar)
+                        save_config(srv.config)
+                    srv.broadcast_state()
+                    self._send_json(200, {"ok": True, "sweep": res, "state": srv._build_live_state()})
+                    return
+
+                if path == "/api/doppler-radar/simulate":
+                    gesture = str(body.get("gesture", "")).strip()
+                    dry_run = bool(body.get("dry_run", False))
+                    if gesture not in DOPPLER_GESTURE_IDS:
+                        self._send_json(400, {"ok": False, "error": "unknown_gesture"})
+                        return
+                    ev = srv.doppler_engine.simulate_gesture(gesture, dry_run=dry_run)
+                    srv.broadcast_state()
+                    self._send_json(200, {"ok": True, "event": ev})
                     return
 
                 if path == "/api/air-mouse/control":

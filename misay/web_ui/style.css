@@ -2255,6 +2255,58 @@ kbd {
   gap: 10px;
 }
 
+/* Dual-Frequency Ultrasonic Doppler Radar Lab */
+.dp-workspace {
+  margin-top: var(--sp-5);
+  padding-top: var(--sp-5);
+  border-top: 1px dashed var(--border-strong);
+}
+
+.dp-wave-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dp-wave-title {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.dp-snr-pill {
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.dp-snr-pill.is-good {
+  color: var(--ok, #16a34a);
+  border-color: color-mix(in srgb, var(--ok, #16a34a) 38%, var(--border));
+}
+
+.dp-wave-canvas {
+  height: 46px;
+}
+
+.dp-bipolar-legend {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.dp-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 /* ============================================================================
  * Card-Row Tables (Replaces ugly bordered spreadsheet tables)
  * ========================================================================= */

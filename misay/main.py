@@ -322,6 +322,23 @@ def main(argv=None) -> int:
         type=float,
         help="Run local-mic acoustic gesture demo (double_tap/triple_tap/quad_tap/blow)",
     )
+    parser.add_argument(
+        "--test-doppler",
+        nargs="?",
+        const=45.0,
+        type=float,
+        help="Run dual-frequency ultrasonic Doppler gesture radar demo (18.2/19.2 kHz)",
+    )
+    parser.add_argument(
+        "--doppler-sweep",
+        action="store_true",
+        help="Sweep 17.6-20.4 kHz L/R speaker->mic SNR and recommend optimal carrier frequencies",
+    )
+    parser.add_argument(
+        "--doppler-live",
+        action="store_true",
+        help="With --test-doppler, execute mapped actions instead of dry-run display",
+    )
     parser.add_argument("--install-autostart", action="store_true", help="Create Scheduled Task MisayRemoteBridge")
     parser.add_argument("--remove-autostart", action="store_true", help="Delete Scheduled Task MisayRemoteBridge")
     parser.add_argument("--autostart-status", action="store_true", help="Print autostart Scheduled Task status")
@@ -372,6 +389,8 @@ def main(argv=None) -> int:
         args.headless
         or args.test_loopback
         or (args.test_gestures is not None)
+        or (args.test_doppler is not None)
+        or args.doppler_sweep
         or args.diagnose
         or bool(args.diagnose_out)
         or (args.inspect_keys is not None)
@@ -443,6 +462,100 @@ def main(argv=None) -> int:
         finally:
             tester.stop()
             engine.stop()
+        return 0
+
+    if args.doppler_sweep or args.test_doppler is not None:
+        from misay.doppler_radar import DopplerRadarEngine, DopplerRadarRunner
+        from misay.input_injector import InputInjector
+
+        injector = None
+        if args.test_doppler is not None and args.doppler_live:
+            injector = InputInjector(logger=logger)
+
+        def _print_doppler_ev(ev: dict) -> None:
+            lag = f" lag={ev['lag_ms']:+.0f}ms" if ev.get("lag_ms") is not None else ""
+            mode = "DRY" if ev.get("dry_run") else "EXEC"
+            print(
+                f"\n[DOPPLER:{mode}] {ev.get('label', ev['gesture'])} "
+                f"conf={ev['confidence']:.2f} L_snr={ev['left_snr_db']:.1f}dB "
+                f"R_snr={ev['right_snr_db']:.1f}dB{lag}",
+                flush=True,
+            )
+
+        def _bar(val: float, width: int = 8) -> str:
+            n = int(round(max(0.0, min(1.0, float(val))) * width))
+            return "#" * n + "." * (width - n)
+
+        def _print_telemetry(m: dict) -> None:
+            cal = " [校准中]" if m.get("calibrating") else ""
+            st = "双声道" if m.get("stereo_ok") else "弱载波"
+            line = (
+                f"\rL({m['freq_left']/1000:.1f}k {m['left_snr_db']:4.1f}dB) "
+                f"[-{_bar(m['left_down'], 6)}|{_bar(m['left_up'], 6)}+]  "
+                f"R({m['freq_right']/1000:.1f}k {m['right_snr_db']:4.1f}dB) "
+                f"[-{_bar(m['right_down'], 6)}|{_bar(m['right_up'], 6)}+]  {st}{cal}   "
+            )
+            print(line, end="", flush=True)
+
+        d_engine = DopplerRadarEngine(
+            config=cfg.doppler_radar,
+            input_injector=injector,
+            on_event=_print_doppler_ev,
+            on_telemetry=_print_telemetry if args.test_doppler is not None else None,
+            logger=logger,
+        )
+        d_runner = DopplerRadarRunner(d_engine, logger=logger)
+        try:
+            if args.doppler_sweep:
+                print("正在扫描 17.6–20.4 kHz 左右声道扬声器→麦克风高频响应（约 3 秒）…", flush=True)
+                res = d_runner.run_sweep()
+                print(
+                    f"输入设备: {res['input_device']}\n"
+                    f"输出设备: {res['output_device']} ({res['output_channels']}ch @ {res['sample_rate']}Hz)\n",
+                    flush=True,
+                )
+                print(f"{'频率(Hz)':>8} | {'左声道 SNR':>10} | {'右声道 SNR':>10}", flush=True)
+                print("-" * 36, flush=True)
+                for fk in res["left_snr_db"]:
+                    ls = res["left_snr_db"][fk]
+                    rs = res["right_snr_db"].get(fk, 0.0)
+                    print(f"{int(fk):>8d} | {ls:>7.1f} dB | {rs:>7.1f} dB", flush=True)
+                print(
+                    f"\n推荐载波组合: 左 {res['recommended_freq_left']:.0f} Hz / 右 {res['recommended_freq_right']:.0f} Hz "
+                    f"(stereo_ready={res['stereo_ready']})",
+                    flush=True,
+                )
+                if args.test_doppler is None:
+                    return 0
+                d_engine.configure(
+                    {
+                        **cfg.doppler_radar,
+                        "freq_left": res["recommended_freq_left"],
+                        "freq_right": res["recommended_freq_right"],
+                    }
+                )
+
+            dur_s = max(5.0, float(args.test_doppler))
+            info = d_runner.start(dry_run=not args.doppler_live, max_duration_s=dur_s)
+            print(
+                f"双频超声波多普勒手势雷达已启动（左 {info['freq_left']:.0f} Hz / 右 {info['freq_right']:.0f} Hz，"
+                f"{info['output_channels']}ch @ {info['sample_rate']} Hz，持续 {dur_s:.0f}s，Ctrl+C 结束）\n"
+                "提示：手掌距屏幕/扬声器 10–35cm，试试「左→右挥」「右→左挥」「前推」「后拉」。"
+                "（家里若有猫狗请勿长时间开启）",
+                flush=True,
+            )
+            deadline = time.monotonic() + dur_s
+            while time.monotonic() < deadline and d_runner.is_active:
+                time.sleep(0.2)
+            print("", flush=True)
+        except KeyboardInterrupt:
+            print("", flush=True)
+        except Exception as exc:
+            print(f"\n[DOPPLER ERROR] {exc}", file=sys.stderr, flush=True)
+            return 1
+        finally:
+            d_runner.stop()
+            d_engine.stop()
         return 0
 
     mutex = acquire_single_instance_mutex()
